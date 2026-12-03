@@ -1,0 +1,317 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  SYSTEM_LEAGUES,
+  AMG_CORE_LEAGUES,
+  isExcludedCompetition,
+  getSecondHalfAnchor,
+  teamsSimilar,
+  canonicalFixtureKey,
+} from '../shared/constants.js';
+import { TEAM_PROFILES } from '../shared/teamProfiles.js';
+import {
+  shinDeVig1X2,
+  solveMarketCalibratedDixonColes,
+  computeLiveTimeDecayDixonColes,
+  computeEvAndKelly,
+  computeHalfSplitPoisson,
+  computeShannonEntropy1X2,
+  computeClvPct,
+  computeAutoBankroll,
+  computeBrierScore,
+  haversineKm,
+} from '../shared/quant.js';
+import { lookupRefereeProfile, lookupCityOrClubCoords } from '../shared/refereesAndVenues.js';
+import { buildAnalyzedSystemMatch } from '../shared/analyzer.js';
+import { evaluateZeroMistakeGate, evaluateSmartCash4of4, buildFullMissionIntelligence } from '../shared/sniper.js';
+import { gradeTipByOfficialScore, summarizeLedger } from '../server/ledger.js';
+
+test('Zero manual inputs (<input>, <form>, <select>, <textarea>) anywhere in src/', () => {
+  function scan(dir) {
+    const violations = [];
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      if (fs.statSync(full).isDirectory()) violations.push(...scan(full));
+      else if (full.endsWith('.jsx') || full.endsWith('.js')) {
+        const content = fs.readFileSync(full, 'utf8');
+        if (/<(input|form|select|textarea)\b/i.test(content)) violations.push(full);
+      }
+    }
+    return violations;
+  }
+  const found = scan(path.resolve(process.cwd(), 'src'));
+  assert.deepEqual(found, [], `Found forbidden manual input tags in: ${found.join(', ')}`);
+});
+
+test('System universe counts & 5-layer permanent exclusions', () => {
+  assert.equal(SYSTEM_LEAGUES.length, 17);
+  assert.equal(AMG_CORE_LEAGUES.length, 10);
+  assert.ok(TEAM_PROFILES.length >= 87);
+
+  // DFB-Pokal blocked at slug, UID, name, and link layers
+  assert.equal(isExcludedCompetition({ slug: 'ger.dfb_pokal' }), true);
+  assert.equal(isExcludedCompetition({ uid: 's:600~l:3954~e:99999' }), true);
+  assert.equal(isExcludedCompetition({ leagueName: 'DFB-Pokal' }), true);
+  assert.equal(isExcludedCompetition({ links: [{ href: 'https://espn.com/soccer/league/ger.dfb_pokal' }] }), true);
+
+  // Women, NCAA, Youth, Friendlies blocked
+  assert.equal(isExcludedCompetition({ leagueName: 'UEFA Women Champions League' }), true);
+  assert.equal(isExcludedCompetition({ homeTeam: 'Arsenal U21', awayTeam: 'Chelsea U21' }), true);
+  assert.equal(isExcludedCompetition({ leagueName: 'Club Friendly' }), true);
+
+  // Exeter City permanently excluded from 2H > 1H anchors
+  assert.equal(getSecondHalfAnchor('Exeter City'), null);
+  assert.ok(getSecondHalfAnchor('Gamba Osaka') !== null);
+  assert.ok(getSecondHalfAnchor('Benfica') !== null);
+
+  // Unicode NFD & alias deduplication
+  assert.equal(teamsSimilar('SønderjyskE', 'SonderjyskE'), true);
+  assert.equal(teamsSimilar('Internazionale', 'Inter Milan'), true);
+  assert.equal(
+    canonicalFixtureKey('2026-12-03', 'FC Barcelona', 'Real Madrid CF'),
+    canonicalFixtureKey('2026-12-03', 'Barcelona', 'Real Madrid')
+  );
+});
+
+test('Shin de-vigging, Dixon-Coles 8x8, Half-Split Poisson, Entropy, CLV & Brier math', () => {
+  const shin = shinDeVig1X2(1.75, 3.60, 4.80);
+  assert.ok(Math.abs(shin.p1 + shin.pX + shin.p2 - 1) < 0.001);
+  assert.ok(shin.overroundPct > 100 && shin.overroundPct < 110);
+
+  const dc = solveMarketCalibratedDixonColes({
+    shin,
+    rho: -0.06,
+    leagueAvgGoals: 2.5,
+    homeFortress: true,
+    awayTravelKm: 1800,
+  });
+  assert.ok(Math.abs(dc.p1 + dc.pX + dc.p2 - 1) < 0.001);
+  assert.equal(dc.heatmap5x5.length, 5);
+  assert.equal(dc.heatmap5x5[0].length, 5);
+  assert.equal(dc.topScores.length, 3);
+
+  const tieredEv = computeEvAndKelly(0.82, 1.26, 'TIERED');
+  const strictEv = computeEvAndKelly(0.82, 1.26, 'STRICT_5');
+  assert.ok(tieredEv.evPct > 2.0 && tieredEv.evPct < 5.0);
+  assert.equal(tieredEv.passesEvMode, true);
+  assert.equal(strictEv.passesEvMode, false);
+  assert.ok(tieredEv.quarterKellyPct > 0 && tieredEv.quarterKellyPct <= 1.5);
+
+  const hs = computeHalfSplitPoisson(2.6, true, 0.37);
+  assert.ok(Math.abs(hs.p2hGt1h + hs.pEqual + hs.p1hGt2h - 1) < 0.002);
+  assert.ok(hs.p2hGt1h > hs.p1hGt2h);
+
+  const entropyBalanced = computeShannonEntropy1X2(1 / 3, 1 / 3, 1 / 3);
+  assert.ok(entropyBalanced > 99.5);
+  assert.equal(computeClvPct(1.30, 1.25), 4.0);
+  assert.ok(haversineKm(51.5549, -0.1084, 54.9756, -1.6217) > 350);
+});
+
+test('Strict market routing (Denmark O1.5 exclusive vs 1X/X2) & 6-Gate Zero-Mistake Sniper', () => {
+  const denmarkMatch = buildAnalyzedSystemMatch({
+    id: 'test_den_1',
+    leagueSlug: 'den.2',
+    leagueName: 'Denmark 1st Division',
+    dateIso: '2026-12-03',
+    kickoffIso: '2026-12-03T18:00:00Z',
+    homeTeam: 'AC Horsens',
+    awayTeam: 'Hvidovre IF',
+    homeStats: { ppg: 2.0, gfPerGame: 2.0, gaPerGame: 1.2, rank: 2, winPct: 62, form10WinPct: 66, o25Pct: 70, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.5, gfPerGame: 1.6, gaPerGame: 1.4, rank: 6, winPct: 45, form10WinPct: 48, o25Pct: 65, trajectory: 'NEUTRAL' },
+    odds: { home: 1.90, draw: 3.55, away: 3.80, over15: 1.35, openO15: 1.41 },
+    steam: { dropO15Pct: 4.3, velocity20mPct: 4.3, lockJumpDetected: true, steamPct: 4.3 },
+  });
+  assert.ok(denmarkMatch);
+  assert.equal(denmarkMatch.coreTip.market, 'Over 1.5 Goals');
+  assert.equal(denmarkMatch.audit21.engines.length, 21);
+
+  const gate = evaluateZeroMistakeGate({
+    match: denmarkMatch,
+    strategy: 'CORE_21E',
+    market: denmarkMatch.coreTip.market,
+    odd: denmarkMatch.coreTip.pickOdd,
+    modelProb: denmarkMatch.coreTip.modelProb,
+    minProbFloor: 0.75,
+    minOddFloor: 1.16,
+    evMode: 'TIERED',
+    autoBankroll: 1000,
+  });
+  assert.equal(gate.passedAll6, true);
+
+  // Confirm Strict +5% EV rejects a +4.27% edge
+  const strictGate = evaluateZeroMistakeGate({
+    match: denmarkMatch,
+    strategy: 'CORE_21E',
+    market: denmarkMatch.coreTip.market,
+    odd: denmarkMatch.coreTip.pickOdd,
+    modelProb: denmarkMatch.coreTip.modelProb,
+    minProbFloor: 0.75,
+    minOddFloor: 1.16,
+    evMode: 'STRICT_5',
+    autoBankroll: 1000,
+  });
+  assert.equal(strictGate.passedAll6, false);
+
+  const sc = evaluateSmartCash4of4(denmarkMatch);
+  assert.equal(sc.score, 4);
+  assert.equal(sc.isSmartCash4of4, true);
+
+  // DFB-Pokal rejected at analyzer layer
+  const rejected = buildAnalyzedSystemMatch({
+    leagueSlug: 'ger.dfb_pokal',
+    leagueName: 'DFB-Pokal',
+    homeTeam: 'Bayern Munich',
+    awayTeam: 'Hertha BSC',
+  });
+  assert.equal(rejected, null);
+});
+
+test('Official-FT Ledger grading across all markets, Auto-Bankroll & Brier calibration', () => {
+  const base = { tipOdd: 1.25, stakeUnits: 2.0, stakeDollars: 20, modelProb: 0.84 };
+
+  const g1xWin = gradeTipByOfficialScore({ ...base, market: '1X' }, 1, 1);
+  assert.equal(g1xWin.status, 'WON');
+  assert.equal(g1xWin.unitProfit, 0.5);
+  assert.equal(g1xWin.kellyProfitDollars, 5);
+
+  const gx2Loss = gradeTipByOfficialScore({ ...base, market: 'X2' }, 2, 0);
+  assert.equal(gx2Loss.status, 'LOST');
+  assert.equal(gx2Loss.unitProfit, -2.0);
+
+  const go15 = gradeTipByOfficialScore({ ...base, market: 'Over 1.5 Goals' }, 1, 1);
+  assert.equal(go15.status, 'WON');
+
+  // 2H > 1H requires verified HT score; grades accurately when provided
+  assert.equal(gradeTipByOfficialScore({ ...base, market: '2nd Half Highest Scoring (2H > 1H)' }, 2, 1, null, null), null);
+  const g2h = gradeTipByOfficialScore({ ...base, market: '2nd Half Highest Scoring (2H > 1H)' }, 2, 1, 0, 0);
+  assert.equal(g2h.status, 'WON');
+  assert.equal(g2h.htScore, '0-0');
+
+  const g2hO05 = gradeTipByOfficialScore({ ...base, market: '0–0 HT Pivot → 2H Over 0.5' }, 1, 0, 0, 0);
+  assert.equal(g2hO05.status, 'WON');
+
+  const settled = [
+    { status: 'WON', kellyProfitDollars: 35, modelProb: 0.84 },
+    { status: 'WON', kellyProfitDollars: 25, modelProb: 0.80 },
+    { status: 'LOST', kellyProfitDollars: -15, modelProb: 0.72 },
+  ];
+  assert.equal(computeAutoBankroll(settled), 1045);
+  const brier = computeBrierScore(settled);
+  assert.ok(brier > 0 && brier < 0.25);
+});
+
+test('Zero fake or synthetic standby games allowed in realtime ingestion', () => {
+  const realtimeSrc = fs.readFileSync(path.resolve(process.cwd(), 'server', 'realtime.js'), 'utf8');
+  assert.equal(realtimeSrc.includes('buildStandbySystemSlate'), false, 'Standby fake slate must not exist');
+  assert.equal(realtimeSrc.includes('SYSTEM_STANDBY'), false, 'SYSTEM_STANDBY must not exist');
+});
+
+test('Live time-decay Dixon-Coles, Red-Card Shield, Referee DB, Global Coords, HT-only Gate & Attribution', () => {
+  // 1. Live time-decay Dixon-Coles
+  const liveLeading = computeLiveTimeDecayDixonColes({
+    lambdaH: 1.6, lambdaA: 1.1, minute: 70, homeScore: 1, awayScore: 0,
+  });
+  const liveTrailing = computeLiveTimeDecayDixonColes({
+    lambdaH: 1.6, lambdaA: 1.1, minute: 70, homeScore: 0, awayScore: 1,
+  });
+  assert.ok(liveLeading.p1X > 0.90);
+  assert.ok(liveTrailing.p1X < 0.35);
+
+  const liveRed = computeLiveTimeDecayDixonColes({
+    lambdaH: 1.5, lambdaA: 1.2, minute: 45, homeScore: 0, awayScore: 0, homeRedCards: 1, awayRedCards: 0,
+  });
+  assert.ok(liveRed.remLambdaA > liveRed.remLambdaH);
+
+  // 2. Referee Strictness & Expanded Global Venue Atlas
+  const strictRef = lookupRefereeProfile('Facundo Tello');
+  assert.ok(strictRef.cardsPerGame >= 6.0);
+  const laPaz = lookupCityOrClubCoords('Bolivar', 'La Paz');
+  assert.ok(laPaz.elev >= 3500);
+  const sg = lookupCityOrClubCoords('Lion City Sailors FC', 'Singapore');
+  assert.ok(sg && Math.abs(sg.lat - 1.35) < 0.2);
+
+  // 3a. Live Red Card on balanced favorite flips core pick away from 10-man team via live time-decay
+  const flippedMatch = buildAnalyzedSystemMatch({
+    id: 'espn_red_flip',
+    leagueSlug: 'arg.1',
+    leagueName: 'Argentina Liga Profesional',
+    dateIso: '2026-12-03',
+    kickoffIso: '2026-12-03T18:00:00Z',
+    status: 'LIVE',
+    minute: 45,
+    homeScore: 0,
+    awayScore: 0,
+    homeTeam: 'River Plate',
+    awayTeam: 'Racing Club',
+    odds: { home: 1.80, draw: 3.40, away: 4.50 },
+    liveBoxscore: { hasLiveStats: true, homeShots: 2, awayShots: 1, homeSot: 0, awaySot: 0, homeRedCards: 1, awayRedCards: 0 },
+  });
+  assert.equal(flippedMatch.coreTip.market, 'X2');
+
+  // 3b. Live Red Card on heavy leading favorite still backed 1X triggers E3 LIVE RED CARD SHIELD
+  const redCardMatch = buildAnalyzedSystemMatch({
+    id: 'espn_red_test',
+    leagueSlug: 'arg.1',
+    leagueName: 'Argentina Liga Profesional',
+    dateIso: '2026-12-03',
+    kickoffIso: '2026-12-03T18:00:00Z',
+    status: 'LIVE',
+    minute: 60,
+    homeScore: 1,
+    awayScore: 0,
+    homeTeam: 'River Plate',
+    awayTeam: 'Racing Club',
+    odds: { home: 1.25, draw: 5.50, away: 11.00 },
+    liveBoxscore: { hasLiveStats: true, homeShots: 8, awayShots: 2, homeSot: 3, awaySot: 1, homeRedCards: 1, awayRedCards: 0 },
+  });
+  assert.equal(redCardMatch.coreTip.market, '1X');
+  assert.ok(redCardMatch.audit21.teamFails.some((f) => f.includes('E3')));
+
+  // Pre-match 0-0 HT Pivot must NOT pass into Bet Now
+  const preMatchHighXg = buildAnalyzedSystemMatch({
+    id: 'espn_pre_ht',
+    leagueSlug: 'afc.cup',
+    leagueName: 'AFC Champions League Two',
+    dateIso: '2026-12-03',
+    kickoffIso: '2026-12-03T18:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Adelaide United FC',
+    awayTeam: 'BG Pathum United',
+    odds: { home: 1.80, draw: 3.80, away: 3.90, overUnderLine: 3.5 },
+  });
+  const intelPre = buildFullMissionIntelligence([preMatchHighXg]);
+  assert.equal(intelPre.betNow.some((p) => p.market.includes('0–0 HT Pivot')), false);
+
+  // 4. Ledger Day-by-Day Grouping + Strategy & League Attribution
+  const summary = summarizeLedger({
+    startDate: '2026-12-02',
+    lastRolloverUtc: '2026-12-03',
+    entries: Array.from({ length: 8 }, (_, i) => ({
+      key: `k_${i}`,
+      dateIso: i < 5 ? '2026-12-03' : '2026-12-02',
+      strategy: 'CORE_21E',
+      leagueShort: 'ARG LPF',
+      leagueFlag: '🇦🇷',
+      status: i < 7 ? 'WON' : 'LOST',
+      unitProfit: i < 7 ? 0.5 : -1.5,
+      kellyProfitDollars: i < 7 ? 5 : -15,
+      clvPct: 2.1,
+      modelProb: 0.80,
+    })),
+  });
+  assert.equal(summary.attribution.byStrategy[0].throttleStatus, 'SHARP');
+  assert.equal(summary.attribution.byLeague[0].winRatePct, 87.5);
+  assert.equal(summary.dailyHistory.length, 2);
+  assert.equal(summary.dailyHistory[0].dateIso, '2026-12-03');
+  assert.equal(summary.dailyHistory[0].wonCount, 5);
+  assert.equal(summary.dailyHistory[1].dateIso, '2026-12-02');
+  assert.equal(summary.dailyHistory[1].wonCount, 2);
+  assert.equal(summary.dailyHistory[1].lostCount, 1);
+
+  // 5. Verify realtime pipeline filters FT games out of active UI slate
+  const rtSrc = fs.readFileSync(path.resolve(process.cwd(), 'server', 'realtime.js'), 'utf8');
+  assert.ok(rtSrc.includes("allMatches.filter((m) => m.status !== 'FT')"), 'FT games must be removed from active UI');
+});

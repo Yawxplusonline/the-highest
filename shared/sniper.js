@@ -1,0 +1,480 @@
+/**
+ * THE HIGHEST — Zero-Mistake Institutional Quality Gate (6 Hard Gates + AMG Shield),
+ * Smart Cash 4/4 Autonomous Steam Monitor, 4 Strategy Terminal Evaluators,
+ * Engine 5 Steam Forensics, and Autonomous Trap Radar.
+ */
+
+import { computeEvAndKelly, round } from './quant.js';
+
+/**
+ * Evaluates a candidate tip against all 6 Hard Zero-Mistake Institutional Gates
+ * (merging APEX 6-Gate Sniper + AMG Mistake-Free Shield).
+ */
+export function evaluateZeroMistakeGate({
+  match,
+  strategy,
+  market,
+  odd,
+  modelProb,
+  minProbFloor = 0.70,
+  minOddFloor = 1.16,
+  evMode = 'TIERED',
+  autoBankroll = 1000,
+  allowCup = false,
+  extraBlockedReasons = [],
+}) {
+  const ev = computeEvAndKelly(modelProb, odd, evMode);
+  const blockedReasons = [...extraBlockedReasons];
+
+  // Gate 1: 0 Team-Level Engine Fails
+  if (match.audit21.teamFailCount > 0) {
+    blockedReasons.push(`Team Fails (${match.audit21.teamFails.join(', ')})`);
+  }
+
+  // Gate 2: No Cup / Trap / RLM / Crashed-Bottom / AMG DROP_RED Flags
+  if (!allowCup && match.isCup) {
+    blockedReasons.push('CUP_VARIANCE rotation flag');
+  }
+  if (match.contextFlags.includes('TRAP')) {
+    blockedReasons.push('TRAP market context');
+  }
+  if (match.steam.isRlmDrift) {
+    blockedReasons.push(`Adverse RLM drift (${match.steam.steamPct}%)`);
+  }
+  if (match.steam.isCrashedBottom) {
+    blockedReasons.push('Crashed Bottom (steam exhausted)');
+  }
+  if (match.contextFlags.includes('AMG_DROP_RED')) {
+    blockedReasons.push('AMG DROP_RED Run-In regression');
+  }
+
+  // Gate 3: Clean Bookmaker Margin (<= 108.5%) & Odds Floor
+  if (match.shin.overroundPct > 108.5) {
+    blockedReasons.push(`High Juice (${match.shin.overroundPct}% > 108.5%)`);
+  }
+  if (odd < minOddFloor) {
+    blockedReasons.push(`Odd @${odd.toFixed(2)} below ${minOddFloor.toFixed(2)} floor`);
+  }
+
+  // Gate 4: High Model Win-Probability Floor
+  if (modelProb < minProbFloor) {
+    blockedReasons.push(`Prob ${round(modelProb * 100, 1)}% < ${Math.round(minProbFloor * 100)}% floor`);
+  }
+
+  // Gate 5: Shin De-Vigged Positive Expected Value (+2.0% Tiered / +5.0% Strict)
+  if (!ev.passesEvMode) {
+    blockedReasons.push(`EV ${ev.evPct > 0 ? '+' : ''}${ev.evPct}% < +${evMode === 'STRICT_5' ? '5.0' : '2.0'}% gate`);
+  }
+
+  // Gate 6: Positive Quarter-Kelly Stake (<= 3.0% cap)
+  if (ev.quarterKellyPct <= 0) {
+    blockedReasons.push('Zero Quarter-Kelly stake');
+  }
+
+  const passedAll6 = blockedReasons.length === 0;
+  const isWatching =
+    !passedAll6 &&
+    match.audit21.teamFailCount === 0 &&
+    !match.steam.isRlmDrift &&
+    !match.steam.isCrashedBottom &&
+    !match.contextFlags.includes('AMG_DROP_RED') &&
+    modelProb >= minProbFloor &&
+    odd < minOddFloor; // Waiting for Live Sniper price lift >= 1.18!
+
+  const status = passedAll6 ? 'GREEN_LIGHT' : isWatching ? 'WATCHING_30S' : 'AUTO_BLOCKED';
+  const stakeDollars = round((autoBankroll * ev.quarterKellyPct) / 100, 2);
+
+  return {
+    id: `${match.id}::${strategy}`,
+    matchId: match.id,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    leagueName: match.leagueName,
+    leagueShort: match.leagueShort,
+    leagueFlag: match.leagueFlag,
+    kickoffLabel: match.kickoffLabel,
+    matchStatus: match.status,
+    clock: match.clock,
+    score: match.homeScore != null ? `${match.homeScore}-${match.awayScore}` : null,
+    strategy,
+    market,
+    odd: round(odd, 2),
+    fairOdd: ev.fairOdd,
+    modelProb: ev.modelProb,
+    modelProbPct: ev.modelProbPct,
+    evPct: ev.evPct,
+    quarterKellyPct: ev.quarterKellyPct,
+    stakeUnits: ev.quarterKellyPct,
+    stakeDollars,
+    status,
+    passedAll6,
+    blockedReasons,
+    targetSniperOdd: round(Math.max(minOddFloor, ev.fairOdd * (evMode === 'STRICT_5' ? 1.05 : 1.02)), 2),
+    amgConsensus: match.amg.consensus,
+    amgShieldTier: match.amg.shieldTier,
+    tier: match.tier,
+    oddsSource: match.odds?.source || 'Football.com Live',
+    footballComUrl: match.footballComUrl || null,
+    footballComPath: `Football.com → ${match.leagueName} → ${match.homeTeam} vs ${match.awayTeam} → ${market}`,
+  };
+}
+
+/**
+ * Smart Cash 4/4 Autonomous Syndicate Steam Monitor
+ * Checks all 4 institutional signals simultaneously:
+ *  1. Speed (5-20m Plunge): >= 3% drop inside <= 20 min
+ *  2. League Liquidity Profile: Mid/lower-tier & system leagues
+ *  3. Pre-KO Timing Window: Early morning limits or T-60-90m XI leak
+ *  4. Lock Reaction & Bottom Cap: Suspension/lock jump while staying above 20% ML / 12% DC Bottom Cap
+ */
+export function evaluateSmartCash4of4(match) {
+  const s1Speed = (match.steam.velocity20mPct || match.steam.relevantDropPct || 0) >= 3.0;
+  const s2Liquidity = match.liquidityTier === 'LOW' || match.liquidityTier === 'MID';
+  const minsToKo = match.minsToKo ?? 90;
+  const s3Timing = (minsToKo >= 45 && minsToKo <= 120) || minsToKo >= 240;
+  const s4LockAndFloor = Boolean(match.steam.lockJumpDetected || match.steam.relevantDropPct >= 3.5) && !match.steam.isCrashedBottom;
+
+  const score = [s1Speed, s2Liquidity, s3Timing, s4LockAndFloor].filter(Boolean).length;
+
+  return {
+    matchId: match.id,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    leagueShort: match.leagueShort,
+    leagueFlag: match.leagueFlag,
+    kickoffLabel: match.kickoffLabel,
+    market: match.coreTip.market,
+    pickOdd: match.coreTip.pickOdd,
+    evPct: match.coreTip.evPct,
+    velocity20mPct: round(match.steam.velocity20mPct || match.steam.relevantDropPct || 0, 2),
+    score,
+    isSmartCash4of4: score === 4 && match.audit21.teamFailCount === 0,
+    signals: {
+      speed: { passed: s1Speed, label: '5–20m Plunge ≥ 3%' },
+      liquidity: { passed: s2Liquidity, label: `${match.liquidityTier} League Liquidity` },
+      timing: { passed: s3Timing, label: 'Pre-KO / XI Leak Window' },
+      lockCap: { passed: s4LockAndFloor, label: 'Lock Reaction & Above Cap' },
+    },
+  };
+}
+
+/**
+ * Engine 5 Auto-Slate Steam Forensics classification
+ */
+export function classifySteamForensics(match) {
+  const drop = match.steam.relevantDropPct;
+  const mlDrop = match.steam.mlDropPct;
+  const ev = match.coreTip.evPct;
+
+  let classification = 'STABLE LINE';
+  let severity = 'neutral';
+  let note = 'Line holding near opening consensus.';
+
+  if (match.steam.isCrashedBottom) {
+    classification = 'CRASHED BOTTOM';
+    severity = 'danger';
+    note = `Steam exhausted (ML -${mlDrop}% / DC -${drop}%) with EV ${ev}% < 1.5% — DO NOT CHASE.`;
+  } else if (match.steam.isRlmDrift) {
+    classification = 'RLM TRAP';
+    severity = 'danger';
+    note = `Reverse Line Movement (${match.steam.steamPct}%) against public side — sharp fade warning.`;
+  } else if (drop >= 2.5 && ev >= 1.5 && (match.liquidityTier === 'LOW' || match.liquidityTier === 'MID')) {
+    classification = 'SMART MONEY';
+    severity = 'success';
+    note = `Sharp institutional move (-${drop}%) on ${match.liquidityTier} liquidity league with +${ev}% EV intact.`;
+  } else if (drop >= 2.0 && match.liquidityTier === 'HIGH') {
+    classification = 'PUBLIC HYPE';
+    severity = 'warning';
+    note = `Heavy casual money (-${drop}%) on high-profile club — verify Shin EV before entry.`;
+  }
+
+  return {
+    matchId: match.id,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    leagueShort: match.leagueShort,
+    leagueFlag: match.leagueFlag,
+    market: match.coreTip.market,
+    pickOdd: match.coreTip.pickOdd,
+    dropPct: drop,
+    mlDropPct: mlDrop,
+    evPct: ev,
+    classification,
+    severity,
+    note,
+  };
+}
+
+/**
+ * Autonomous Trap Radar & Counter-Tip Generator
+ */
+export function evaluateTrapRadar(match) {
+  const traps = [];
+  let counterTip = null;
+
+  if (match.coreTip.pickOdd < 1.16) {
+    traps.push(`Sub-1.16 Pre-Match Trap (@${match.coreTip.pickOdd})`);
+    counterTip = `Wait for Live Sniper ≥ 1.18 (min 20'-30') or pivot to 10-Min Draw / O1.5.`;
+  }
+  if (match.shin.overroundPct > 108.0) {
+    traps.push(`High Bookmaker Juice (${match.shin.overroundPct}%)`);
+    counterTip = counterTip || 'Skip high-vig book; require +5% EV or sharper exchange line.';
+  }
+  if (match.steam.isRlmDrift) {
+    traps.push(`RLM Sharp Drift (${match.steam.steamPct}%)`);
+    counterTip = `Respect sharp fade — consider opposite DC (${match.coreTip.market === '1X' ? 'X2' : '1X'}) only if EV ≥ +2%.`;
+  }
+  if (match.steam.isCrashedBottom) {
+    traps.push('Crashed Bottom Steam');
+    counterTip = 'Zero value left at crashed price — skip completely.';
+  }
+  if (match.amg.mismatchScanner.flagged) {
+    traps.push(match.amg.mismatchScanner.label);
+    counterTip = match.amg.mismatchScanner.detail;
+  }
+  if (match.scouting.warnings.length > 0) {
+    traps.push(...match.scouting.warnings);
+    counterTip = counterTip || match.scouting.backedProfile?.bestAction || 'Downgrade exposure until T-45m XI confirms.';
+  }
+
+  if (!traps.length) return null;
+  return {
+    matchId: match.id,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+    leagueShort: match.leagueShort,
+    leagueFlag: match.leagueFlag,
+    market: match.coreTip.market,
+    pickOdd: match.coreTip.pickOdd,
+    overroundPct: match.shin.overroundPct,
+    traps,
+    counterTip,
+    isMismatch: match.amg.mismatchScanner.flagged,
+  };
+}
+
+/**
+ * Runs all 4 Strategy Terminals + Smart Cash + Trap Radar + Bet Now + #1 EV Heatmap Spotlight
+ * across the entire active slate.
+ */
+export function buildFullMissionIntelligence(matches = [], options = {}) {
+  const evMode = options.evMode || 'TIERED';
+  const autoBankroll = Number(options.autoBankroll || 1000);
+
+  const allCandidates = [];
+  const slowStartPlays = [];
+  const stepDownPlays = [];
+  const secondHalfPlays = [];
+  const smartCashBoard = [];
+  const steamForensics = [];
+  const trapRadar = [];
+
+  for (const m of matches) {
+    // 1. Core 1X / X2 / Denmark Over 1.5 Candidate
+    const coreGate = evaluateZeroMistakeGate({
+      match: m,
+      strategy: 'CORE_21E',
+      market: m.coreTip.market,
+      odd: m.coreTip.pickOdd,
+      modelProb: m.coreTip.modelProb,
+      minProbFloor: m.coreTip.market === 'Over 1.5 Goals' ? 0.75 : 0.70,
+      minOddFloor: 1.16,
+      evMode,
+      autoBankroll,
+    });
+    allCandidates.push(coreGate);
+
+    // 2. 5-Min & 10-Min Slow-Start Interval Terminal (Slow-start leagues, non-cup, o1 >= 1.40)
+    if (m.slowStartEligible && !m.isCup && m.odds.home >= 1.40) {
+      const gate10m = evaluateZeroMistakeGate({
+        match: m,
+        strategy: 'INTERVAL_10M',
+        market: '10-Min Draw (00:00–09:59)',
+        odd: m.odds.draw10m,
+        modelProb: m.slowStart.p10mDraw,
+        minProbFloor: 0.80,
+        minOddFloor: 1.10,
+        evMode,
+        autoBankroll,
+      });
+      const gate5m = evaluateZeroMistakeGate({
+        match: m,
+        strategy: 'INTERVAL_5M',
+        market: '5-Min Under 0.5 (00:00–04:59)',
+        odd: m.odds.under05_5m,
+        modelProb: m.slowStart.p5mUnder05,
+        minProbFloor: 0.85,
+        minOddFloor: 1.10,
+        evMode,
+        autoBankroll,
+      });
+      slowStartPlays.push({
+        match: m,
+        play10m: gate10m,
+        play5m: gate5m,
+        earlyGoalPct: round((m.leagueEarlyRate || 0.074) * 100, 1),
+      });
+      if (gate10m.passedAll6) allCandidates.push(gate10m);
+    }
+
+    // 3. Goal-Safety Step-Down (Ex-O2.5 -> O1.5, Ex-O1.5 -> O0.5 Live) & Universal 0-0 HT Pivot
+    const hasT1 = Boolean(m.scouting.stepDownT1);
+    const hasT2 = Boolean(m.scouting.stepDownT2);
+    const hasUniversalHtPivot = m.dixonColes.combinedXg >= 2.60;
+
+    if (hasT1 || hasT2 || hasUniversalHtPivot) {
+      let stepMarket = 'Over 1.5 Goals (Ex-O2.5)';
+      let stepOdd = m.odds.over15;
+      let stepProb = m.dixonColes.pO15;
+      let floor = 0.78;
+      let badge = 'Universal 0–0 HT Pivot (xG ≥ 2.60)';
+      const liveExtraBlocks = [];
+
+      const totalShots = (m.liveBoxscore?.homeShots || 0) + (m.liveBoxscore?.awayShots || 0);
+      const totalSot = (m.liveBoxscore?.homeSot || 0) + (m.liveBoxscore?.awaySot || 0);
+      const passesPressure = !m.liveBoxscore?.hasLiveStats || totalShots >= 7 || totalSot >= 3;
+
+      if (hasT1 && m.dixonColes.combinedXg >= 2.65) {
+        stepMarket = 'Over 1.5 Goals (Tier 1 Step-Down)';
+        stepOdd = m.odds.over15;
+        stepProb = m.dixonColes.pO15;
+        floor = 0.78;
+        badge = `${m.scouting.stepDownT1.record} → O1.5`;
+      } else if (hasT2) {
+        stepMarket = 'Live Over 0.5 (20\'-30\' 0-0 ≥ 1.18)';
+        const isLiveWindow = m.status === 'LIVE' && m.minute >= 20 && m.homeScore === 0 && m.awayScore === 0;
+        stepOdd = isLiveWindow ? Math.max(1.18, m.odds.over05) : m.odds.over05;
+        stepProb = m.dixonColes.pO05;
+        floor = 0.85;
+        badge = `${m.scouting.stepDownT2.record} → Live O0.5`;
+        if (!isLiveWindow) liveExtraBlocks.push('Awaiting Live 20\'-30\' 0-0 window');
+        else if (!passesPressure) liveExtraBlocks.push(`Dead-Game Filter (${totalShots} shots / ${totalSot} SoT)`);
+      } else {
+        stepMarket = '0–0 HT Pivot → 2H Over 0.5';
+        stepOdd = m.odds.secondHalfO05;
+        stepProb = m.halfSplit.p2hOver05;
+        floor = 0.75;
+        const isHtZeroZeroWindow = m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 40 && m.minute <= 58;
+        if (!isHtZeroZeroWindow) {
+          liveExtraBlocks.push('Awaiting Live 0-0 Half-Time (40\'-58\')');
+        } else if (!passesPressure) {
+          liveExtraBlocks.push(`Dead-Game Filter (${totalShots} shots / ${totalSot} SoT)`);
+        }
+      }
+
+      const stepGate = evaluateZeroMistakeGate({
+        match: m,
+        strategy: 'STEP_DOWN',
+        market: stepMarket,
+        odd: stepOdd,
+        modelProb: stepProb,
+        minProbFloor: floor,
+        minOddFloor: 1.16,
+        evMode,
+        autoBankroll,
+        extraBlockedReasons: liveExtraBlocks,
+      });
+
+      stepDownPlays.push({
+        match: m,
+        gate: stepGate,
+        badge,
+        combinedXg: m.dixonColes.combinedXg,
+        lowBlockShield: Boolean(m.scouting.stepDownT2?.lowBlockWarning),
+        isLiveTriggerArmed: m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 20 && passesPressure,
+      });
+      if (stepGate.passedAll6) allCandidates.push(stepGate);
+    }
+
+    // 4. 2H > 1H Highest Scoring Terminal (11 Verified Anchor Clubs; Exeter City Excluded)
+    if (m.scouting.secondHalfAnchor) {
+      const anchor = m.scouting.secondHalfAnchor;
+      const passes1HCeiling = m.halfSplit.lambda1H < 1.10;
+      const passes2HFloor = m.halfSplit.p2hOver05 >= 0.80;
+      const isHtZeroZero = m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 45;
+
+      const gate2H = evaluateZeroMistakeGate({
+        match: m,
+        strategy: 'SECOND_HALF',
+        market: isHtZeroZero ? '0–0 HT Pivot → 2H Over 0.5' : '2nd Half Highest Scoring (2H > 1H)',
+        odd: isHtZeroZero ? m.odds.secondHalfO05 : m.odds.secondHalfGt1H,
+        modelProb: isHtZeroZero ? m.halfSplit.p2hOver05 : m.halfSplit.p2hGt1h,
+        minProbFloor: isHtZeroZero ? 0.78 : 0.48,
+        minOddFloor: isHtZeroZero ? 1.25 : 1.91,
+        evMode,
+        autoBankroll,
+      });
+
+      secondHalfPlays.push({
+        match: m,
+        anchor,
+        gate: gate2H,
+        passes1HCeiling,
+        passes2HFloor,
+        isHtZeroZero,
+        halfSplit: m.halfSplit,
+      });
+      if (gate2H.passedAll6) allCandidates.push(gate2H);
+    }
+
+    // 5. Smart Cash 4/4 Monitor
+    smartCashBoard.push(evaluateSmartCash4of4(m));
+
+    // 6. Steam Forensics
+    steamForensics.push(classifySteamForensics(m));
+
+    // 7. Trap Radar
+    const trap = evaluateTrapRadar(m);
+    if (trap) trapRadar.push(trap);
+  }
+
+  // Sort Bet Now (Green-Light plays only) by EV descending
+  const betNow = allCandidates
+    .filter((c) => c.passedAll6)
+    .sort((a, b) => b.evPct - a.evPct);
+
+  const sniperWatchlist = allCandidates
+    .filter((c) => !c.passedAll6)
+    .sort((a, b) => {
+      if (a.status === 'WATCHING_30S' && b.status !== 'WATCHING_30S') return -1;
+      if (b.status === 'WATCHING_30S' && a.status !== 'WATCHING_30S') return 1;
+      return b.evPct - a.evPct;
+    });
+
+  // #1 Highest-EV Match 5x5 Dixon-Coles Scoreline Heatmap Spotlight
+  const spotlightMatch =
+    [...matches].sort((a, b) => {
+      const aClean = a.audit21.teamFailCount === 0 ? 1 : 0;
+      const bClean = b.audit21.teamFailCount === 0 ? 1 : 0;
+      if (bClean !== aClean) return bClean - aClean;
+      return b.coreTip.evPct - a.coreTip.evPct;
+    })[0] || null;
+
+  const smartCashAlerts = smartCashBoard.filter((s) => s.isSmartCash4of4);
+  const liveGames = matches.filter((m) => m.status === 'LIVE');
+  const droppingOdds = steamForensics
+    .filter((s) => s.dropPct >= 1.5 || s.mlDropPct >= 2.5)
+    .sort((a, b) => b.dropPct - a.dropPct);
+  const handicapBets = matches
+    .filter((m) => m.amg.handicap.isValue || m.coreTip.evPct >= 1.5)
+    .sort((a, b) => b.coreTip.evPct - a.coreTip.evPct);
+
+  return {
+    betNow,
+    sniperWatchlist,
+    spotlightMatch,
+    smartCashBoard: smartCashBoard.sort((a, b) => b.score - a.score || b.velocity20mPct - a.velocity20mPct),
+    smartCashAlerts,
+    slowStartPlays,
+    stepDownPlays,
+    secondHalfPlays,
+    steamForensics,
+    trapRadar,
+    amgScanners: {
+      liveGames,
+      droppingOdds,
+      mismatchTraps: trapRadar.filter((t) => t.isMismatch),
+      handicapBets,
+    },
+  };
+}
