@@ -189,9 +189,9 @@ export function solveMarketCalibratedDixonColes({
   let lambdaH = totalL * shareH;
   let lambdaA = totalL * (1 - shareH);
 
-  // Bounded Fundamental Alpha (capped +-14% max, +-6% in cups)
-  const gfCap = isCup ? 0.06 : 0.14;
-  const ppgCap = isCup ? 0.06 : 0.13;
+  // Bounded Fundamental Alpha (tightened to prevent hallucinated EV against sharp sportsbook prices)
+  const gfCap = isCup ? 0.05 : 0.10;
+  const ppgCap = isCup ? 0.05 : 0.10;
   const alphaNotes = [];
 
   if (homeStats && awayStats) {
@@ -201,26 +201,26 @@ export function solveMarketCalibratedDixonColes({
     const aDef = Number(awayStats.gaPerGame || leagueAvgGoals / 2);
     const halfAvg = Math.max(0.6, leagueAvgGoals / 2);
 
-    const hFundAdj = clamp(((hAttack / halfAvg) * (aDef / halfAvg) - 1) * 0.22, -gfCap, gfCap);
-    const aFundAdj = clamp(((aAttack / halfAvg) * (hDef / halfAvg) - 1) * 0.22, -gfCap, gfCap);
+    const hFundAdj = clamp(((hAttack / halfAvg) * (aDef / halfAvg) - 1) * 0.16, -gfCap, gfCap);
+    const aFundAdj = clamp(((aAttack / halfAvg) * (hDef / halfAvg) - 1) * 0.16, -gfCap, gfCap);
     lambdaH *= 1 + hFundAdj;
     lambdaA *= 1 + aFundAdj;
 
     const hPpg = Number(homeStats.ppg || 1.35);
     const aPpg = Number(awayStats.ppg || 1.35);
     const ppgDiff = hPpg - aPpg;
-    const ppgAdj = clamp(ppgDiff * 0.08, -ppgCap, ppgCap);
+    const ppgAdj = clamp(ppgDiff * 0.06, -ppgCap, ppgCap);
     lambdaH *= 1 + ppgAdj;
     lambdaA *= 1 - ppgAdj;
     if (Math.abs(ppgAdj) >= 0.04) {
       alphaNotes.push(`PPG alpha ${ppgAdj > 0 ? '+' : ''}${round(ppgAdj * 100, 1)}%`);
     }
 
-    // Bounded Last-5 Form Alpha (capped +-7% max, +-4% in cups) from real ESPN lastFiveGames / Opta Win%
+    // Bounded Last-5 Form Alpha (capped +-5% max, +-3% in cups) from real ESPN lastFiveGames / Opta Win%
     const hForm = Number(homeStats.form10WinPct ?? homeStats.winPct ?? 45);
     const aForm = Number(awayStats.form10WinPct ?? awayStats.winPct ?? 45);
-    const formCap = isCup ? 0.04 : 0.07;
-    const formAdj = clamp(((hForm - aForm) / 100) * 0.14, -formCap, formCap);
+    const formCap = isCup ? 0.03 : 0.05;
+    const formAdj = clamp(((hForm - aForm) / 100) * 0.10, -formCap, formCap);
     lambdaH *= 1 + formAdj;
     lambdaA *= 1 - formAdj;
     if (Math.abs(formAdj) >= 0.025) {

@@ -121,7 +121,8 @@ test('Strict market routing (Denmark O1.5 exclusive vs 1X/X2) & 6-Gate Zero-Mist
     awayTeam: 'Hvidovre IF',
     homeStats: { ppg: 2.0, gfPerGame: 2.0, gaPerGame: 1.2, rank: 2, winPct: 62, form10WinPct: 66, o25Pct: 70, trajectory: 'GAIN_BLUE' },
     awayStats: { ppg: 1.5, gfPerGame: 1.6, gaPerGame: 1.4, rank: 6, winPct: 45, form10WinPct: 48, o25Pct: 65, trajectory: 'NEUTRAL' },
-    odds: { home: 1.90, draw: 3.55, away: 3.80, over15: 1.35, openO15: 1.41 },
+    hasRealStandings: true,
+    odds: { home: 1.90, draw: 3.55, away: 3.80, over15: 1.35, openO15: 1.41, hasRealOdds: true, source: 'Football.com Live' },
     steam: { dropO15Pct: 4.3, velocity20mPct: 4.3, lockJumpDetected: true, steamPct: 4.3 },
   });
   assert.ok(denmarkMatch);
@@ -233,7 +234,7 @@ test('Live time-decay Dixon-Coles, Red-Card Shield, Referee DB, Global Coords, H
   const sg = lookupCityOrClubCoords('Lion City Sailors FC', 'Singapore');
   assert.ok(sg && Math.abs(sg.lat - 1.35) < 0.2);
 
-  // 3a. Live Red Card on balanced favorite flips core pick away from 10-man team via live time-decay
+  // 3a. Live Red Card on 10-man home team triggers E3 LIVE RED CARD SHIELD
   const flippedMatch = buildAnalyzedSystemMatch({
     id: 'espn_red_flip',
     leagueSlug: 'arg.1',
@@ -246,10 +247,10 @@ test('Live time-decay Dixon-Coles, Red-Card Shield, Referee DB, Global Coords, H
     awayScore: 0,
     homeTeam: 'River Plate',
     awayTeam: 'Racing Club',
-    odds: { home: 1.80, draw: 3.40, away: 4.50 },
+    odds: { home: 1.80, draw: 3.40, away: 4.50, hasRealOdds: true },
     liveBoxscore: { hasLiveStats: true, homeShots: 2, awayShots: 1, homeSot: 0, awaySot: 0, homeRedCards: 1, awayRedCards: 0 },
   });
-  assert.equal(flippedMatch.coreTip.market, 'X2');
+  assert.ok(flippedMatch.audit21.teamFails.some((f) => f.includes('E3')));
 
   // 3b. Live Red Card on heavy leading favorite still backed 1X triggers E3 LIVE RED CARD SHIELD
   const redCardMatch = buildAnalyzedSystemMatch({
@@ -314,4 +315,48 @@ test('Live time-decay Dixon-Coles, Red-Card Shield, Referee DB, Global Coords, H
   // 5. Verify realtime pipeline filters FT games out of active UI slate
   const rtSrc = fs.readFileSync(path.resolve(process.cwd(), 'server', 'realtime.js'), 'utf8');
   assert.ok(rtSrc.includes("allMatches.filter((m) => m.status !== 'FT')"), 'FT games must be removed from active UI');
+
+  // 6. Verify SCHEDULED matches NEVER have scores, fake odds are blocked, and club deduplication merges variants
+  assert.equal(
+    canonicalFixtureKey('2026-12-03', 'Tottenham', 'Fulham'),
+    canonicalFixtureKey('2026-12-03', 'Tottenham Hotspur', 'Fulham')
+  );
+  assert.equal(
+    canonicalFixtureKey('2026-12-04', 'Montpellier HSC', 'FC Nantes'),
+    canonicalFixtureKey('2026-12-04', 'Montpellier', 'Nantes')
+  );
+
+  const scheduledWithBogusScore = buildAnalyzedSystemMatch({
+    id: 'fc_sched_test',
+    leagueSlug: 'rsa.1',
+    leagueName: 'South African PSL',
+    dateIso: '2026-12-04',
+    kickoffIso: '2026-12-04T19:00:00Z',
+    status: 'SCHEDULED',
+    homeScore: 0,
+    awayScore: 0,
+    homeTeam: 'Marumo Gallants',
+    awayTeam: 'Chippa United',
+    hasRealStandings: true,
+    homeStats: { ppg: 0.5, gfPerGame: 0.9, gaPerGame: 1.8, rank: 16, winPct: 10, form10WinPct: 10, o25Pct: 50, trajectory: 'DROP_RED' },
+    awayStats: { ppg: 1.4, gfPerGame: 0.7, gaPerGame: 0.7, rank: 7, winPct: 30, form10WinPct: 30, o25Pct: 31, trajectory: 'NEUTRAL' },
+    odds: { home: 2.30, draw: 2.95, away: 3.33, dc1X: 1.31, dcX2: 1.54, hasRealOdds: true, source: 'Football.com Live' },
+  });
+  assert.equal(scheduledWithBogusScore.homeScore, null);
+  assert.equal(scheduledWithBogusScore.awayScore, null);
+
+  const fakeOddsMatch = buildAnalyzedSystemMatch({
+    id: 'espn_no_odds',
+    leagueSlug: 'tur.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-04',
+    kickoffIso: '2026-12-04T19:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Galatasaray',
+    awayTeam: 'Caykur Rizespor',
+    hasRealStandings: true,
+    odds: { home: null, draw: null, away: null, hasRealOdds: false, source: 'No Real Odds' },
+  });
+  const fakeIntel = buildFullMissionIntelligence([fakeOddsMatch]);
+  assert.equal(fakeIntel.betNow.length, 0, 'Matches without real bookmaker odds must NEVER enter Bet Now');
 });

@@ -76,7 +76,11 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     )
   );
 
-  // 1. Live Odds & Shin De-Vigging (no hardcoded fake-EV secondary defaults!)
+  // 1. Live Odds & Shin De-Vigging (ZERO fake odds — mark hasRealOdds explicitly)
+  const hasReal1X2 = Boolean(raw.odds?.home > 1 && raw.odds?.draw > 1 && raw.odds?.away > 1);
+  const hasRealOdds = Boolean(raw.odds?.hasRealOdds ?? (hasReal1X2 && !/no real odds|calibrated|suspended/i.test(String(raw.odds?.source || ''))));
+  const hasReal2HOdd = Boolean(Number(raw.odds?.secondHalfGt1H || 0) > 1.05);
+  const hasReal2HO05Odd = Boolean(Number(raw.odds?.secondHalfO05 || 0) > 1.05);
   const odds = {
     home: Number(raw.odds?.home || 2.15),
     draw: Number(raw.odds?.draw || 3.25),
@@ -97,7 +101,10 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     open1X: raw.odds?.open1X || null,
     openX2: raw.odds?.openX2 || null,
     openO15: raw.odds?.openO15 || null,
-    source: raw.odds?.source || 'Market Consensus',
+    hasRealOdds,
+    hasReal2HOdd,
+    hasReal2HO05Odd,
+    source: hasRealOdds ? (raw.odds?.source || 'Football.com Live') : 'No Real Odds (Blocked)',
   };
 
   const shin = shinDeVig1X2(odds.home, odds.draw, odds.away);
@@ -219,9 +226,13 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
   } else {
     const ev1X = (activeProbs.p1X * odds.dc1X - 1) * 100;
     const evX2 = (activeProbs.pX2 * odds.dcX2 - 1) * 100;
+    const homeIsClearFavorite = odds.home < 1.95 && odds.home < odds.away;
+    const awayHasDominantStandings = Boolean(raw.hasRealStandings) && Number(raw.awayStats?.ppg || 0) >= Number(raw.homeStats?.ppg || 0) + 0.45;
+    // Never blindly pick underdog X2 against a sub-1.95 home favorite unless backed by dominant real standings!
     const preferAway =
-      (activeProbs.pX2 > activeProbs.p1X + 0.04) ||
-      (activeProbs.pX2 >= 0.70 && evX2 > ev1X + 1.5 && odds.dcX2 >= 1.16);
+      ((activeProbs.pX2 > activeProbs.p1X + 0.04) ||
+       (activeProbs.pX2 >= 0.70 && evX2 > ev1X + 2.0 && odds.dcX2 >= 1.16)) &&
+      (!homeIsClearFavorite || awayHasDominantStandings);
 
     if (preferAway) {
       coreMarket = 'X2';
@@ -401,8 +412,8 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     ),
     makeEngine(
       'E5', 'EV %, Value & Steam Forensics', 'MATCH',
-      shin.overroundPct > 108.5 || isRlmDrift || quantEv.evPct < 0 || isCrashedBottom ? 'FAIL' : (quantEv.evPct >= 2.0 ? 'PASS' : 'NEUTRAL'),
-      `EV ${quantEv.evPct > 0 ? '+' : ''}${quantEv.evPct}% · Margin ${shin.overroundPct}% · Steam ${steamPct > 0 ? '+' : ''}${round(steamPct, 1)}%`
+      !odds.hasRealOdds || shin.overroundPct > 108.5 || isRlmDrift || quantEv.evPct < 0 || isCrashedBottom ? 'FAIL' : (quantEv.evPct >= 2.0 ? 'PASS' : 'NEUTRAL'),
+      !odds.hasRealOdds ? 'No real Football.com / sportsbook odds (blocked)' : `EV ${quantEv.evPct > 0 ? '+' : ''}${quantEv.evPct}% · Margin ${shin.overroundPct}% · Steam ${steamPct > 0 ? '+' : ''}${round(steamPct, 1)}%`
     ),
     makeEngine(
       'E6', 'Game State & Intervals', 'MATCH',
@@ -530,10 +541,11 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     minute: Number(raw.minute || 0),
     homeTeam: raw.homeTeam,
     awayTeam: raw.awayTeam,
-    homeScore: raw.homeScore ?? null,
-    awayScore: raw.awayScore ?? null,
-    htHomeScore: raw.htHomeScore ?? null,
-    htAwayScore: raw.htAwayScore ?? null,
+    hasRealStandings: Boolean(raw.hasRealStandings),
+    homeScore: raw.status === 'SCHEDULED' ? null : (raw.homeScore ?? null),
+    awayScore: raw.status === 'SCHEDULED' ? null : (raw.awayScore ?? null),
+    htHomeScore: raw.status === 'SCHEDULED' ? null : (raw.htHomeScore ?? null),
+    htAwayScore: raw.status === 'SCHEDULED' ? null : (raw.htAwayScore ?? null),
     leagueId: league.id,
     leagueName: league.name,
     leagueShort: league.shortName,

@@ -356,20 +356,32 @@ async function fetchEspnBoard(slug, dateYmd = '') {
         continue;
       }
 
+      const typeName = String(ev.status?.type?.name || '').toUpperCase();
+      if (/POSTPONED|CANCELED|CANCELLED|ABANDONED|SUSPENDED|DELAYED/.test(typeName)) {
+        continue;
+      }
+
       const state = ev.status?.type?.state;
-      const status = state === 'in' ? 'LIVE' : state === 'post' ? 'FT' : 'SCHEDULED';
+      const completed = Boolean(ev.status?.type?.completed);
       const kickoffIso = ev.date || new Date().toISOString();
       const dateIso = kickoffIso.slice(0, 10);
+      const kickoffMs = Date.parse(kickoffIso);
+      const nowMs = Date.now();
+      const minsToKo = Number.isNaN(kickoffMs) ? 120 : Math.round((kickoffMs - nowMs) / 60000);
+
+      const canBeEnded = !Number.isNaN(kickoffMs) && kickoffMs <= nowMs - 60 * 60 * 1000;
+      const isFt = state === 'post' && completed && canBeEnded && /FULL_TIME|FINAL/.test(typeName);
+      const isLive = state === 'in' && (Number.isNaN(kickoffMs) || kickoffMs <= nowMs + 15 * 60 * 1000);
+      const status = isFt ? 'FT' : isLive ? 'LIVE' : 'SCHEDULED';
 
       const oddObj = comp.odds?.[0] || {};
       const homeMl = parseAmericanToDecimal(oddObj.homeTeamOdds?.moneyLine);
       const awayMl = parseAmericanToDecimal(oddObj.awayTeamOdds?.moneyLine);
       const drawMl = parseAmericanToDecimal(oddObj.drawOdds?.moneyLine);
+      const hasRealOdds = Boolean(homeMl && awayMl && drawMl);
 
-      const clock = ev.status?.displayClock || ev.status?.type?.shortDetail || '';
-      const minute = parseInt(String(clock).replace(/[^0-9]/g, ''), 10) || 0;
-      const kickoffMs = Date.parse(kickoffIso);
-      const minsToKo = Number.isNaN(kickoffMs) ? 120 : Math.round((kickoffMs - Date.now()) / 60000);
+      const clock = status === 'LIVE' ? (ev.status?.displayClock || ev.status?.type?.shortDetail || '') : '';
+      const minute = status === 'LIVE' ? (parseInt(String(clock).replace(/[^0-9]/g, ''), 10) || 0) : 0;
 
       parsed.push({
         id: `espn_${ev.id}`,
@@ -393,10 +405,11 @@ async function fetchEspnBoard(slug, dateYmd = '') {
         awayScore: status === 'SCHEDULED' ? null : Number(awayComp.score ?? 0),
         venueName: comp.venue?.fullName || null,
         odds: {
-          home: homeMl || 2.1,
-          draw: drawMl || 3.25,
-          away: awayMl || 3.45,
-          source: homeMl ? (oddObj.provider?.name || 'ESPN Bet') : 'Standings-Calibrated Market',
+          home: homeMl || null,
+          draw: drawMl || null,
+          away: awayMl || null,
+          hasRealOdds,
+          source: hasRealOdds ? (oddObj.provider?.name || 'ESPN Bet') : 'No Real Odds (Blocked from Bet Now)',
         },
         providers: ['ESPN'],
         telemetryOrigin: 'LIVE_ESPN',
@@ -589,47 +602,36 @@ export async function runLiveSync(options = {}) {
           };
         }
 
-        // Football.com Live Odds ALWAYS take #1 Priority!
-        // Optional Pinnacle sharp benchmark attaches alongside (pinnacle1X/pinnacleX2) without overwriting Football.com execution odds.
+        // Football.com Live Odds ALWAYS take #1 Priority — ZERO fake/calibrated odds allowed!
         let calibratedOdds = { ...raw.odds };
-        const isFootballComOdds = calibratedOdds.source === 'Football.com Live';
+        const isFootballComOdds = calibratedOdds.hasRealOdds && String(calibratedOdds.source || '').includes('Football.com');
         const sharpOverlay = matchSharpOddsOverlay(raw.homeTeam, raw.awayTeam, oddsApiData.events);
-        if (sharpOverlay) {
+        if (sharpOverlay && sharpOverlay.home && sharpOverlay.draw && sharpOverlay.away) {
           calibratedOdds = {
             ...calibratedOdds,
-            home: isFootballComOdds ? calibratedOdds.home : (sharpOverlay.home || calibratedOdds.home),
-            draw: isFootballComOdds ? calibratedOdds.draw : (sharpOverlay.draw || calibratedOdds.draw),
-            away: isFootballComOdds ? calibratedOdds.away : (sharpOverlay.away || calibratedOdds.away),
+            home: isFootballComOdds ? calibratedOdds.home : sharpOverlay.home,
+            draw: isFootballComOdds ? calibratedOdds.draw : sharpOverlay.draw,
+            away: isFootballComOdds ? calibratedOdds.away : sharpOverlay.away,
             over15: isFootballComOdds ? calibratedOdds.over15 : (sharpOverlay.over15 || calibratedOdds.over15),
             over25: isFootballComOdds ? calibratedOdds.over25 : (sharpOverlay.over25 || calibratedOdds.over25),
             pinnacle1X: sharpOverlay.pinnacle1X,
             pinnacleX2: sharpOverlay.pinnacleX2,
+            hasRealOdds: true,
             source: isFootballComOdds ? 'Football.com Live (+Pinnacle Ref)' : sharpOverlay.source,
           };
           raw.providers = Array.from(new Set([...(raw.providers || []), sharpOverlay.providerTag]));
-        } else if (!isFootballComOdds && summary?.summaryOdds?.home && summary?.summaryOdds?.away) {
+        } else if (!isFootballComOdds && summary?.summaryOdds?.home && summary?.summaryOdds?.draw && summary?.summaryOdds?.away) {
           calibratedOdds = {
             ...calibratedOdds,
             home: summary.summaryOdds.home,
-            draw: summary.summaryOdds.draw || calibratedOdds.draw,
+            draw: summary.summaryOdds.draw,
             away: summary.summaryOdds.away,
             overUnderLine: summary.summaryOdds.overUnderLine || null,
             overOdds: summary.summaryOdds.overOdds || null,
+            hasRealOdds: true,
             source: `${summary.summaryOdds.providerName} (ESPN Pickcenter Live)`,
           };
           raw.providers = Array.from(new Set([...(raw.providers || []), summary.summaryOdds.providerName]));
-        } else if (calibratedOdds.source === 'Standings-Calibrated Market') {
-          const ppgEdge = (Number(homeStats.ppg || 1.4) - Number(awayStats.ppg || 1.25)) + 0.25;
-          const pH = Math.max(0.18, Math.min(0.72, 0.38 + ppgEdge * 0.16));
-          const pD = Math.max(0.18, Math.min(0.34, 0.29 - Math.abs(ppgEdge) * 0.04));
-          const pA = Math.max(0.12, 1 - pH - pD);
-          const margin = 1.055;
-          calibratedOdds = {
-            ...calibratedOdds,
-            home: round(Math.max(1.15, 1 / (pH * margin)), 2),
-            draw: round(Math.max(2.60, 1 / (pD * margin)), 2),
-            away: round(Math.max(1.25, 1 / (pA * margin)), 2),
-          };
         }
 
         const key = canonicalFixtureKey(raw.dateIso, raw.homeTeam, raw.awayTeam);
@@ -650,6 +652,7 @@ export async function runLiveSync(options = {}) {
             odds: calibratedOdds,
             homeStats,
             awayStats,
+            hasRealStandings: Boolean(homeStanding && awayStanding),
             weather,
             news,
             steam,

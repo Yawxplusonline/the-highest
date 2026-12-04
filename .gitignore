@@ -5,3 +5,6 @@ dist/
 .vercel/
 data/
 *.log
+
+.vercel
+.env*

@@ -499,8 +499,10 @@ export const SECOND_HALF_ANCHOR_CLUBS = {
  */
 const CLUB_NOISE_WORDS = new Set([
   'fc', 'cf', 'ca', 'sc', 'ac', 'as', 'rc', 'cd', 'ud', 'sd', 'sk', 'fk', 'bk', 'ik', 'if',
-  'club', 'clube', 'atletico', 'athletic', 'sporting', 'real', 'deportivo', 'united', 'city',
-  'football', 'futbol', 'calcio', 'sv', 'vfb', 'tsv', 'rb', 'us', 'ss', 'ssc', 'afc', 'de', 'la', 'el', 'al',
+  'hsc', 'sfc', 'osc', 'ogc', 'aj', 'stade', 'racing', 'hotspur', 'calcio', 'istanbul',
+  'tehran', 'madeira', 'united', 'city', 'rovers', 'town', 'athletic', 'atletico', 'sporting',
+  'club', 'clube', 'real', 'deportivo', 'football', 'futbol', 'sv', 'vfb', 'tsv', 'rb',
+  'us', 'ss', 'ssc', 'afc', 'de', 'la', 'el', 'al', 'es', 'cs',
 ]);
 
 export function normalizeTeamName(name = '') {

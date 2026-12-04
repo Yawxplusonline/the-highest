@@ -48,7 +48,10 @@ export function evaluateZeroMistakeGate({
     blockedReasons.push('AMG DROP_RED Run-In regression');
   }
 
-  // Gate 3: Clean Bookmaker Margin (<= 108.5%) & Odds Floor
+  // Gate 3: Real Bookmaker Odds Required + Clean Margin (<= 108.5%) & Odds Floor
+  if (!match.odds?.hasRealOdds) {
+    blockedReasons.push('No real Football.com / sportsbook odds');
+  }
   if (match.shin.overroundPct > 108.5) {
     blockedReasons.push(`High Juice (${match.shin.overroundPct}% > 108.5%)`);
   }
@@ -87,6 +90,7 @@ export function evaluateZeroMistakeGate({
   return {
     id: `${match.id}::${strategy}`,
     matchId: match.id,
+    dateIso: match.dateIso,
     homeTeam: match.homeTeam,
     awayTeam: match.awayTeam,
     leagueName: match.leagueName,
@@ -270,7 +274,14 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
   const trapRadar = [];
 
   for (const m of matches) {
-    // 1. Core 1X / X2 / Denmark Over 1.5 Candidate
+    // 1. Core 1X / X2 / Denmark Over 1.5 Candidate (requires verified standings or 87-club scouting + AMG alignment)
+    const coreExtraBlocks = [];
+    if (!m.hasRealStandings && !m.scouting?.backedProfile) {
+      coreExtraBlocks.push('Missing live league standings data');
+    }
+    if (m.amg && !m.amg.shieldPassed && m.amg.votesForPick < 3) {
+      coreExtraBlocks.push(`AMG Shield/Consensus blocked (${m.amg.shieldReasons?.[0] || `${m.amg.votesForPick}/5 votes`})`);
+    }
     const coreGate = evaluateZeroMistakeGate({
       match: m,
       strategy: 'CORE_21E',
@@ -281,6 +292,7 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
       minOddFloor: 1.16,
       evMode,
       autoBankroll,
+      extraBlockedReasons: coreExtraBlocks,
     });
     allCandidates.push(coreGate);
 
@@ -355,6 +367,9 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         stepProb = m.halfSplit.p2hOver05;
         floor = 0.75;
         const isHtZeroZeroWindow = m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 40 && m.minute <= 58;
+        if (!m.odds.hasReal2HO05Odd) {
+          liveExtraBlocks.push('No live Football.com 2H O0.5 odd');
+        }
         if (!isHtZeroZeroWindow) {
           liveExtraBlocks.push('Awaiting Live 0-0 Half-Time (40\'-58\')');
         } else if (!passesPressure) {
@@ -391,7 +406,22 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
       const anchor = m.scouting.secondHalfAnchor;
       const passes1HCeiling = m.halfSplit.lambda1H < 1.10;
       const passes2HFloor = m.halfSplit.p2hOver05 >= 0.80;
-      const isHtZeroZero = m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 45;
+      const isHtZeroZero = m.status === 'LIVE' && m.homeScore === 0 && m.awayScore === 0 && m.minute >= 40 && m.minute <= 58;
+      const secondHalfExtraBlocks = [];
+
+      if (isHtZeroZero) {
+        if (!m.odds.hasReal2HO05Odd) secondHalfExtraBlocks.push('No live Football.com 2H O0.5 odd');
+      } else {
+        if (!m.odds.hasReal2HOdd) secondHalfExtraBlocks.push('No live Football.com 2H > 1H odd');
+        if (!passes1HCeiling) secondHalfExtraBlocks.push(`1H xG ${m.halfSplit.lambda1H} ≥ 1.10 ceiling`);
+        if (!passes2HFloor) secondHalfExtraBlocks.push(`2H O0.5 ${m.halfSplit.p2hOver05Pct}% < 80% floor`);
+        if (!m.hasRealStandings && !m.scouting.homeProfile && !m.scouting.awayProfile) {
+          secondHalfExtraBlocks.push('Missing live standings/team profile');
+        }
+        if (anchor.tieRisk === 'HIGH') {
+          secondHalfExtraBlocks.push('High Equal/Tie trap — wait for 0-0 HT Pivot');
+        }
+      }
 
       const gate2H = evaluateZeroMistakeGate({
         match: m,
@@ -399,10 +429,11 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         market: isHtZeroZero ? '0–0 HT Pivot → 2H Over 0.5' : '2nd Half Highest Scoring (2H > 1H)',
         odd: isHtZeroZero ? m.odds.secondHalfO05 : m.odds.secondHalfGt1H,
         modelProb: isHtZeroZero ? m.halfSplit.p2hOver05 : m.halfSplit.p2hGt1h,
-        minProbFloor: isHtZeroZero ? 0.78 : 0.48,
+        minProbFloor: isHtZeroZero ? 0.78 : 0.52,
         minOddFloor: isHtZeroZero ? 1.25 : 1.91,
-        evMode,
+        evMode: isHtZeroZero ? evMode : 'STRICT_5', // Require >= +5% EV on 2H>1H props
         autoBankroll,
+        extraBlockedReasons: secondHalfExtraBlocks,
       });
 
       secondHalfPlays.push({

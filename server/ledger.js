@@ -29,16 +29,28 @@ function sanitizeLedger(raw) {
       entries: [],
     };
   }
-  const entries = (raw.entries || []).filter(
-    (e) =>
-      !String(e.matchId || '').startsWith('sys_') &&
-      !isExcludedCompetition({
+  const seenKeys = new Set();
+  const entries = [];
+  for (const e of raw.entries || []) {
+    if (
+      String(e.matchId || '').startsWith('sys_') ||
+      Number(e.tipOdd || 0) < 1.16 ||
+      Number(e.evPct ?? 0) < 2.0 ||
+      e.amgShieldTier === 'SLATE_ARCHIVE' ||
+      isExcludedCompetition({
         slug: e.leagueSlug,
         leagueName: e.leagueName,
         homeTeam: e.homeTeam,
         awayTeam: e.awayTeam,
       })
-  );
+    ) {
+      continue;
+    }
+    const canonKey = `${canonicalFixtureKey(e.dateIso, e.homeTeam, e.awayTeam)}::${e.strategy}`;
+    if (seenKeys.has(canonKey)) continue;
+    seenKeys.add(canonKey);
+    entries.push({ ...e, key: canonKey });
+  }
   return {
     version: 1,
     startDate: HISTORY_START_ISO,
@@ -126,6 +138,7 @@ export async function syncLedgerWithSnapshot(matches = [], betNowPlays = []) {
 
   for (const play of betNowPlays) {
     if (String(play.matchId || '').startsWith('sys_')) continue;
+    if (/no real odds|calibrated|suspended/i.test(String(play.oddsSource || ''))) continue;
     if (
       isExcludedCompetition({
         leagueName: play.leagueName,
@@ -136,12 +149,13 @@ export async function syncLedgerWithSnapshot(matches = [], betNowPlays = []) {
       continue;
     }
 
-    const key = `${canonicalFixtureKey(todayUtc, play.homeTeam, play.awayTeam)}::${play.strategy}`;
+    const playDate = String(play.dateIso || todayUtc).slice(0, 10);
+    const key = `${canonicalFixtureKey(playDate, play.homeTeam, play.awayTeam)}::${play.strategy}`;
     const existing = byKey.get(key);
     if (!existing) {
       const newEntry = {
         key,
-        dateIso: todayUtc,
+        dateIso: playDate,
         matchId: play.matchId,
         homeTeam: play.homeTeam,
         awayTeam: play.awayTeam,
@@ -207,7 +221,12 @@ export async function syncLedgerWithSnapshot(matches = [], betNowPlays = []) {
       }
     }
 
-    if (liveMatch.status === 'FT' && liveMatch.homeScore != null && liveMatch.awayScore != null) {
+    if (
+      liveMatch.status === 'FT' &&
+      liveMatch.homeScore != null &&
+      liveMatch.awayScore != null &&
+      (liveMatch.minsToKo == null || liveMatch.minsToKo <= -60)
+    ) {
       const graded = gradeTipByOfficialScore(
         entry,
         liveMatch.homeScore,
@@ -218,76 +237,6 @@ export async function syncLedgerWithSnapshot(matches = [], betNowPlays = []) {
       if (graded) {
         Object.assign(entry, graded);
       }
-    }
-  }
-
-  // 3. Move ANY finished (FT) system match into Day-by-Day Win / Loss History so finished games
-  // leave the active UI and appear automatically under their date with official FT score & WON/LOST result.
-  for (const m of matches) {
-    if (m.status !== 'FT' || m.homeScore == null || m.awayScore == null) continue;
-    if (String(m.id || '').startsWith('sys_')) continue;
-    if (
-      isExcludedCompetition({
-        slug: m.leagueSlug,
-        leagueName: m.leagueName,
-        homeTeam: m.homeTeam,
-        awayTeam: m.awayTeam,
-      })
-    ) {
-      continue;
-    }
-
-    const matchDate = String(m.dateIso || todayUtc).slice(0, 10);
-    const baseFixKey = canonicalFixtureKey(matchDate, m.homeTeam, m.awayTeam);
-    // Skip if already represented in ledger for this fixture
-    const alreadyLogged = ledger.entries.some(
-      (e) => canonicalFixtureKey(e.dateIso, e.homeTeam, e.awayTeam) === baseFixKey
-    );
-    if (alreadyLogged) continue;
-
-    const coreEntry = {
-      key: `${baseFixKey}::CORE_21E`,
-      dateIso: matchDate,
-      matchId: m.id,
-      homeTeam: m.homeTeam,
-      awayTeam: m.awayTeam,
-      leagueName: m.leagueName,
-      leagueShort: m.leagueShort,
-      leagueFlag: m.leagueFlag,
-      strategy: 'CORE_21E',
-      market: m.coreTip.market,
-      openOdd: m.coreTip.pickOdd,
-      tipOdd: m.coreTip.pickOdd,
-      closingOdd: m.coreTip.pickOdd,
-      clvPct: 0,
-      fairOdd: m.coreTip.fairOdd,
-      modelProb: m.coreTip.modelProb,
-      evPct: m.coreTip.evPct,
-      stakeUnits: Math.max(1.0, Number(m.coreTip.stakeUnits || 1.0)),
-      stakeDollars: Math.max(10, Number(m.coreTip.stakeDollars || 10)),
-      amgShieldTier: m.amg?.shieldTier || 'SLATE_ARCHIVE',
-      tier: m.tier,
-      status: 'AWAITING_FT',
-      finalScore: null,
-      htScore: null,
-      unitProfit: 0,
-      kellyProfitDollars: 0,
-      createdAt: new Date().toISOString(),
-      closingLineAt: new Date().toISOString(),
-      settledAt: null,
-    };
-
-    const graded = gradeTipByOfficialScore(
-      coreEntry,
-      m.homeScore,
-      m.awayScore,
-      m.htHomeScore,
-      m.htAwayScore
-    );
-    if (graded) {
-      Object.assign(coreEntry, graded);
-      ledger.entries.unshift(coreEntry);
-      byKey.set(coreEntry.key, coreEntry);
     }
   }
 

@@ -371,6 +371,9 @@ const ELITE_STANDINGS_SLUGS = [
   { id: 'por1', name: 'Primeira Liga', flag: '🇵🇹', espnSlugs: ['por.1'], isAmgCore: false },
   { id: 'ned1', name: 'Eredivisie', flag: '🇳🇱', espnSlugs: ['ned.1'], isAmgCore: false },
   { id: 'tur1', name: 'Süper Lig', flag: '🇹🇷', espnSlugs: ['tur.1'], isAmgCore: false },
+  { id: 'fra2', name: 'Ligue 2', flag: '🇫🇷', espnSlugs: ['fra.2'], isAmgCore: false },
+  { id: 'nor1', name: 'Eliteserien', flag: '🇳🇴', espnSlugs: ['nor.1'], isAmgCore: false },
+  { id: 'sau1', name: 'Saudi Pro League', flag: '🇸🇦', espnSlugs: ['sau.1'], isAmgCore: false },
   { id: 'jpn1', name: 'J1 League', flag: '🇯🇵', espnSlugs: ['jpn.1'], isAmgCore: false },
 ];
 

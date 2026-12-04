@@ -231,12 +231,21 @@ function parseFootballComScore(scoreStr = '') {
   return [Number(m[1]), Number(m[2])];
 }
 
-function normalizeFootballComEvent(ev, isLiveFeed = false, region = 'gh') {
+function normalizeFootballComEvent(ev, _isLiveFeed = false, region = 'gh') {
   const homeTeam = ev.homeTeamName;
   const awayTeam = ev.awayTeamName;
   const categoryName = ev.sport?.category?.name || '';
   const tournamentName = ev.sport?.category?.tournament?.name || '';
   if (!homeTeam || !awayTeam) return null;
+
+  // Reject postponed, cancelled, abandoned, or walkover matches immediately
+  const rawStatus = String(ev.matchStatus || '').toUpperCase().trim();
+  if (
+    ev.status >= 4 ||
+    /POSTPONED|CANCEL|ABANDON|INTERRUPT|SUSPEND|WALKOVER|AWARDED|DELAY/.test(rawStatus)
+  ) {
+    return null;
+  }
 
   const mapped = mapFootballComTournament(categoryName, tournamentName, homeTeam, awayTeam);
   if (!mapped || !mapped.league) return null;
@@ -244,25 +253,28 @@ function normalizeFootballComEvent(ev, isLiveFeed = false, region = 'gh') {
   const startMs = Number(ev.estimateStartTime || Date.now());
   const kickoffIso = new Date(startMs).toISOString();
   const dateIso = kickoffIso.slice(0, 10);
-  const minsToKo = Math.round((startMs - Date.now()) / 60000);
+  const nowMs = Date.now();
+  const minsToKo = Math.round((startMs - nowMs) / 60000);
 
-  const rawStatus = String(ev.matchStatus || '').toUpperCase();
-  const isEnded = rawStatus === 'ENDED' || rawStatus === 'FT' || ev.status === 3;
-  const isLive = isLiveFeed || (!isEnded && (ev.status === 1 || ['H1', 'H2', 'HT', 'LIVE'].includes(rawStatus)));
+  // Strict status determination: NEVER infer LIVE or FT on unplayed/future fixtures
+  const canBeEnded = startMs <= nowMs - 60 * 60 * 1000;
+  const isEnded = canBeEnded && (rawStatus === 'ENDED' || rawStatus === 'FT' || rawStatus === 'AET' || rawStatus === 'AP' || ev.status === 3);
+  const isNotStarted = rawStatus === 'NOT START' || ev.status === 0;
+  const hasLivePeriod = ['H1', 'H2', 'HT', 'LIVE', '1H', '2H', 'ET', 'BREAK'].includes(rawStatus);
+  const isLive = !isEnded && !isNotStarted && (ev.status === 1 || hasLivePeriod) && startMs <= nowMs + 15 * 60 * 1000;
   const status = isEnded ? 'FT' : isLive ? 'LIVE' : 'SCHEDULED';
 
   const scorePair = parseFootballComScore(ev.setScore);
   const htPair = Array.isArray(ev.gameScore) && ev.gameScore.length > 0 ? parseFootballComScore(ev.gameScore[0]) : null;
 
-  const clock = ev.playedSeconds || (rawStatus === 'HT' ? 'HT' : '');
-  const minute = rawStatus === 'HT' ? 45 : (parseInt(String(clock).split(':')[0], 10) || 0);
+  const clock = status === 'LIVE' ? (ev.playedSeconds || (rawStatus === 'HT' ? 'HT' : '')) : '';
+  const minute = status === 'LIVE' ? (rawStatus === 'HT' ? 45 : (parseInt(String(clock).split(':')[0], 10) || 0)) : 0;
 
   const odds = extractFootballComOdds(ev.markets || []);
-  if (!odds.home || !odds.draw || !odds.away) {
-    // Some live events temporarily suspend 1X2 during a goal/VAR; keep safe defaults if DC exists
-    odds.home = odds.home || 2.15;
-    odds.draw = odds.draw || 3.25;
-    odds.away = odds.away || 3.45;
+  const hasReal1X2 = Boolean(odds.home > 1 && odds.draw > 1 && odds.away > 1);
+  odds.hasRealOdds = hasReal1X2;
+  if (!hasReal1X2) {
+    odds.source = 'Football.com Market Suspended (No Real Odds)';
   }
 
   return {
@@ -281,8 +293,9 @@ function normalizeFootballComEvent(ev, isLiveFeed = false, region = 'gh') {
     minute,
     homeTeam,
     awayTeam,
-    homeScore: status === 'SCHEDULED' ? null : (scorePair ? scorePair[0] : 0),
-    awayScore: status === 'SCHEDULED' ? null : (scorePair ? scorePair[1] : 0),
+    // Strictly NULL scores for SCHEDULED games (never assign 0-0 to unplayed matches)
+    homeScore: status === 'SCHEDULED' ? null : (scorePair ? scorePair[0] : null),
+    awayScore: status === 'SCHEDULED' ? null : (scorePair ? scorePair[1] : null),
     htHomeScore: (status === 'FT' || (status === 'LIVE' && minute >= 45)) && htPair ? htPair[0] : null,
     htAwayScore: (status === 'FT' || (status === 'LIVE' && minute >= 45)) && htPair ? htPair[1] : null,
     odds,
@@ -313,7 +326,7 @@ export async function fetchFootballComDeepMarkets(eventId) {
 
 /**
  * Primary Football.com Slate Fetcher:
- *  - Pulls ALL Live In-Play Football.com games + up to 4 pages (200 upcoming fixtures) in 24h window
+ *  - Pulls ALL Live In-Play Football.com games + ALL pages (pageSize=100, up to 1000 events) in 24h window
  *  - Enforces strict Today-Only filter (status === LIVE || dateIso === todayIso)
  *  - Hydrates exact 2H > 1H & 2H O0.5 Football.com odds for Anchor / High-xG / Live games
  */
@@ -321,12 +334,20 @@ export async function fetchFootballComPrimarySlate() {
   const todayIso = getTodayIsoUtc();
   const t = Date.now();
 
-  const [liveRes, p1, p2, p3] = await Promise.all([
+  const [liveRes, p1] = await Promise.all([
     fetchJsonWithFailover(`liveOrPrematchEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&timeline=24&_t=${t}`),
-    fetchJsonWithFailover(`pcUpcomingEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&pageSize=50&pageNum=1&timeline=24&_t=${t}`),
-    fetchJsonWithFailover(`pcUpcomingEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&pageSize=50&pageNum=2&timeline=24&_t=${t}`),
-    fetchJsonWithFailover(`pcUpcomingEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&pageSize=50&pageNum=3&timeline=24&_t=${t}`),
+    fetchJsonWithFailover(`pcUpcomingEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&pageSize=100&pageNum=1&timeline=24&_t=${t}`),
   ]);
+
+  const totalBoardUpcoming = p1?.json?.data?.totalNum || 0;
+  const totalPages = Math.min(10, Math.max(1, Math.ceil(totalBoardUpcoming / 100)));
+  const extraPages = totalPages > 1
+    ? await Promise.all(
+        Array.from({ length: totalPages - 1 }, (_, idx) =>
+          fetchJsonWithFailover(`pcUpcomingEvents?sportId=sr%3Asport%3A1&marketId=1%2C10%2C18&pageSize=100&pageNum=${idx + 2}&timeline=24&_t=${t}`)
+        )
+      )
+    : [];
 
   const region = p1?.region || liveRes?.region || 'gh';
   const rawEvents = [];
@@ -344,8 +365,8 @@ export async function fetchFootballComPrimarySlate() {
     }
   }
 
-  // 2. Upcoming Football.com Events (Today-only window)
-  for (const page of [p1, p2, p3]) {
+  // 2. ALL Upcoming Football.com Pages (Today-only window)
+  for (const page of [p1, ...extraPages]) {
     for (const tourney of page?.json?.data?.tournaments || []) {
       for (const ev of tourney.events || []) {
         if (!ev.eventId || seenEventIds.has(ev.eventId)) continue;
@@ -358,14 +379,10 @@ export async function fetchFootballComPrimarySlate() {
     }
   }
 
-  // 3. Hydrate exact Football.com 2H>1H & 2H O0.5 deep markets for up to 12 system matches
+  // 3. Hydrate exact Football.com 2H>1H & 2H O0.5 deep markets for ALL system matches (up to 25)
   await Promise.allSettled(
-    rawEvents.slice(0, 12).map(async (item) => {
-      const shouldHydrate =
-        item.status === 'LIVE' ||
-        Boolean(getSecondHalfAnchor(item.homeTeam) || getSecondHalfAnchor(item.awayTeam)) ||
-        rawEvents.length <= 12;
-      if (!shouldHydrate || !item.footballComEventId) return;
+    rawEvents.slice(0, 25).map(async (item) => {
+      if (!item.footballComEventId) return;
       const deep = await fetchFootballComDeepMarkets(item.footballComEventId);
       if (deep) {
         if (deep.secondHalfGt1H) item.odds.secondHalfGt1H = deep.secondHalfGt1H;
@@ -382,7 +399,7 @@ export async function fetchFootballComPrimarySlate() {
   return {
     online,
     region: region.toUpperCase(),
-    totalBoardUpcoming: p1?.json?.data?.totalNum || 0,
+    totalBoardUpcoming,
     fixtures: rawEvents,
   };
 }
