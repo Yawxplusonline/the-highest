@@ -48,7 +48,7 @@ export default function BetNowSection({
             </span>
           </div>
           <p className="mt-1.5 text-sm text-slate-300">
-            100% Autonomous · System Odds 1.20–1.28 · Double Chance 1X/X2 1.21–1.26 · 2H Over 0.5 @ 1.28 · Higher-priced X2 (1.40–1.53) ignored · Only verified +EV picks qualify every 30s.
+            Peak-Filtered Autonomous Queue · Requires 6/6 PASS, 0 Team Fails, ≤1 Match Fail, SUPREME DAILY_LOCK (4–5/5 UNANIMOUS, Model ≥74%) or Armed Live 0–0 HT Pivot (≥75%), Entropy &lt;96%, 0 Warnings, Margin ≤108.5%, and Odds 1.20–1.28 (1X/X2 1.21–1.26 · 2H O0.5 @ 1.28).
           </p>
         </div>
 
@@ -119,7 +119,12 @@ export default function BetNowSection({
                     <span className="text-slate-600">•</span>
                     <span className="font-mono text-slate-400">{play.kickoffLabel}</span>
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {play.isSmartCash4of4 && (
+                      <span className="rounded-md bg-amber-400 px-2 py-0.5 font-mono text-[10px] font-extrabold text-slate-950">
+                        4/4 SMART CASH
+                      </span>
+                    )}
                     {play.tier === 'SUPREME LOCK' && (
                       <span className="inline-flex items-center gap-1 rounded-md border border-violet-400/40 bg-violet-500/20 px-2 py-0.5 text-[10px] font-bold text-violet-200">
                         <Lock className="h-2.5 w-2.5" /> SUPREME
@@ -163,6 +168,29 @@ export default function BetNowSection({
                       {play.quarterKellyPct}%
                     </div>
                   </div>
+                </div>
+
+                {/* Stacked Confirmation Signals Strip */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                  <span className="rounded border border-emerald-500/30 bg-emerald-950/30 px-1.5 py-0.5 text-emerald-300">
+                    TF {play.teamFailCount ?? 0} · MF {play.matchFailCount ?? 0}/1
+                  </span>
+                  {play.strategy === 'CORE_21E' && (
+                    <span className="rounded border border-indigo-400/35 bg-indigo-500/15 px-1.5 py-0.5 text-indigo-200">
+                      DAILY LOCK {play.votesForPick ?? 4}/5
+                    </span>
+                  )}
+                  <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                    Entropy {play.entropyPct ?? '—'}%
+                  </span>
+                  <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                    Vig {play.overroundPct ?? '—'}% · 0 Warn
+                  </span>
+                  {play.liveShotsLabel && (
+                    <span className="rounded border border-cyan-500/30 bg-cyan-950/30 px-1.5 py-0.5 text-cyan-200">
+                      {play.liveShotsLabel} · 0 Red
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px] text-slate-300">

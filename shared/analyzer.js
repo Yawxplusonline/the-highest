@@ -480,8 +480,8 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     ),
     makeEngine(
       'E16', 'Uncertainty (Entropy)', 'MATCH',
-      entropyPct >= 98.5 ? 'FAIL' : 'PASS',
-      `Shannon 1X2 Entropy ${entropyPct}% (${entropyPct >= 98.5 ? 'Coin-flip fail' : 'Structured edge'})`
+      entropyPct >= 96.0 ? 'FAIL' : 'PASS',
+      `Shannon 1X2 Entropy ${entropyPct}% (${entropyPct >= 96.0 ? 'Coin-flip fail (≥96%)' : 'Structured low-variance edge'})`
     ),
     makeEngine(
       'E17', 'Stadium & Venue Context', 'MATCH',

@@ -20,6 +20,9 @@ export function evaluateZeroMistakeGate({
   minProbFloor = 0.70,
   minOddFloor = SYSTEM_ODD_BANDS.OVERALL.min,
   maxOddCap = SYSTEM_ODD_BANDS.OVERALL.max,
+  maxMatchFails = 1,
+  maxEntropyPct = strategy === 'CORE_21E' ? 96.0 : 98.5,
+  requireSupremeCore = strategy === 'CORE_21E',
   evMode = 'TIERED',
   autoBankroll = 1000,
   allowCup = false,
@@ -27,13 +30,23 @@ export function evaluateZeroMistakeGate({
 }) {
   const ev = computeEvAndKelly(modelProb, odd, evMode);
   const blockedReasons = [...extraBlockedReasons];
+  const sc = evaluateSmartCash4of4(match);
+  const warnings = match.scouting?.warnings || [];
 
-  // Gate 1: 0 Team-Level Engine Fails
+  const effectiveMatchFails =
+    strategy === 'CORE_21E'
+      ? match.audit21.matchFailCount
+      : match.audit21.matchFails.filter((f) => !f.startsWith('E9 ') && !f.startsWith('E10 ')).length;
+
+  // Gate 1: 0 Team-Level Engine Fails & <= 1 Match Fail
   if (match.audit21.teamFailCount > 0) {
     blockedReasons.push(`Team Fails (${match.audit21.teamFails.join(', ')})`);
   }
+  if (effectiveMatchFails > maxMatchFails) {
+    blockedReasons.push(`Match Fails (${effectiveMatchFails} > ${maxMatchFails})`);
+  }
 
-  // Gate 2: No Cup / Trap / RLM / Crashed-Bottom / AMG DROP_RED Flags
+  // Gate 2: No Cup / Trap / RLM / Crashed-Bottom / AMG DROP_RED / Warning Pills / High Entropy
   if (!allowCup && match.isCup) {
     blockedReasons.push('CUP_VARIANCE rotation flag');
   }
@@ -48,6 +61,37 @@ export function evaluateZeroMistakeGate({
   }
   if (match.contextFlags.includes('AMG_DROP_RED')) {
     blockedReasons.push('AMG DROP_RED Run-In regression');
+  }
+  if (warnings.length > 0) {
+    blockedReasons.push(`Scouting Warning (${warnings[0]})`);
+  }
+  if (Number(match.entropyPct || 0) >= maxEntropyPct) {
+    blockedReasons.push(`High Entropy (${match.entropyPct}% ≥ ${maxEntropyPct}%)`);
+  }
+
+  // Gate 2b: Clean Live Pressure & 0 Red Cards on Backed Side when LIVE
+  if (match.status === 'LIVE') {
+    const backedSide = match.coreTip?.backedSide;
+    const hRed = match.liveBoxscore?.homeRedCards || 0;
+    const aRed = match.liveBoxscore?.awayRedCards || 0;
+    if ((backedSide === 'HOME' && hRed > 0) || (backedSide === 'AWAY' && aRed > 0)) {
+      blockedReasons.push('Backed team received a live red card');
+    }
+    if (strategy === 'CORE_21E' && match.liveBoxscore?.hasLiveStats) {
+      const hShots = match.liveBoxscore.homeShots || 0;
+      const aShots = match.liveBoxscore.awayShots || 0;
+      const hSot = match.liveBoxscore.homeSot || 0;
+      const aSot = match.liveBoxscore.awaySot || 0;
+      const hScore = match.homeScore ?? 0;
+      const aScore = match.awayScore ?? 0;
+      if (backedSide === 'HOME' && hScore <= aScore && hShots < aShots && hSot < aSot) {
+        blockedReasons.push(`Weak live pressure (${hShots}-${aShots} shots · ${hSot}-${aSot} SoT)`);
+      } else if (backedSide === 'AWAY' && aScore <= hScore && aShots < hShots && aSot < hSot) {
+        blockedReasons.push(`Weak live pressure (${hShots}-${aShots} shots · ${hSot}-${aSot} SoT)`);
+      } else if (backedSide === 'GOALS' && hScore + aScore < 2 && Number(match.minute || 0) >= 25 && (hShots + aShots < 5 && hSot + aSot < 2)) {
+        blockedReasons.push(`Low live goal pressure (${hShots + aShots} shots · ${hSot + aSot} SoT)`);
+      }
+    }
   }
 
   // Gate 3: Real Bookmaker Odds Required + Clean Margin (<= 108.5%) & Target Odds Window
@@ -74,19 +118,28 @@ export function evaluateZeroMistakeGate({
     blockedReasons.push(`EV ${ev.evPct > 0 ? '+' : ''}${ev.evPct}% < +${evMode === 'STRICT_5' ? '5.0' : '2.0'}% gate`);
   }
 
-  // Gate 6: Positive Quarter-Kelly Stake (<= 3.0% cap)
+  // Gate 6: Positive Quarter-Kelly Stake & SUPREME LOCK Consensus (for Core plays)
   if (ev.quarterKellyPct <= 0) {
     blockedReasons.push('Zero Quarter-Kelly stake');
+  }
+  if (requireSupremeCore) {
+    if (match.amg?.shieldTier !== 'DAILY_LOCK' || (match.amg?.votesForPick || 0) < 4 || match.tier !== 'SUPREME LOCK') {
+      blockedReasons.push(`Requires SUPREME LOCK / DAILY_LOCK (${match.amg?.votesForPick ?? 0}/5 ${match.amg?.consensus || 'SPLIT'} · ${match.amg?.shieldTier || 'SKIP'})`);
+    }
   }
 
   const passedAll6 = blockedReasons.length === 0;
   const isWatching =
     !passedAll6 &&
     match.audit21.teamFailCount === 0 &&
+    effectiveMatchFails <= maxMatchFails &&
+    warnings.length === 0 &&
+    Number(match.entropyPct || 0) < maxEntropyPct &&
     !match.steam.isRlmDrift &&
     !match.steam.isCrashedBottom &&
     !match.contextFlags.includes('AMG_DROP_RED') &&
     modelProb >= minProbFloor &&
+    (!requireSupremeCore || ((match.amg?.votesForPick || 0) >= 4 && (match.amg?.confidencePct || 0) >= 74)) &&
     odd < minOddFloor; // Waiting for Live Sniper price lift into target window
 
   const status = passedAll6 ? 'GREEN_LIGHT' : isWatching ? 'WATCHING_30S' : 'AUTO_BLOCKED';
@@ -123,7 +176,20 @@ export function evaluateZeroMistakeGate({
     targetSniperOdd: round(Math.max(minOddFloor, ev.fairOdd * (evMode === 'STRICT_5' ? 1.05 : 1.02)), 2),
     amgConsensus: match.amg.consensus,
     amgShieldTier: match.amg.shieldTier,
+    votesForPick: match.amg?.votesForPick ?? 0,
     tier: match.tier,
+    teamFailCount: match.audit21.teamFailCount,
+    matchFailCount: effectiveMatchFails,
+    overroundPct: match.shin?.overroundPct ?? 0,
+    entropyPct: match.entropyPct,
+    warningCount: warnings.length,
+    smartCashScore: sc.score,
+    isSmartCash4of4: sc.isSmartCash4of4,
+    smartCashVelocityPct: sc.velocity20mPct,
+    liveShotsLabel:
+      match.status === 'LIVE' && match.liveBoxscore?.hasLiveStats
+        ? `Shots ${match.liveBoxscore.homeShots}-${match.liveBoxscore.awayShots} · SoT ${match.liveBoxscore.homeSot}-${match.liveBoxscore.awaySot}`
+        : null,
     oddsSource: match.odds?.source || 'Football.com Live',
     footballComUrl: match.footballComUrl || null,
     footballComPath: `Football.com → ${match.leagueName} → ${match.homeTeam} vs ${match.awayTeam} → ${market}`,
@@ -300,9 +366,12 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
       market: m.coreTip.market,
       odd: m.coreTip.pickOdd,
       modelProb: m.coreTip.modelProb,
-      minProbFloor: m.coreTip.market === 'Over 1.5 Goals' ? 0.75 : 0.70,
+      minProbFloor: m.coreTip.market === 'Over 1.5 Goals' ? 0.75 : 0.74,
       minOddFloor: coreBounds.min,
       maxOddCap: coreBounds.max,
+      maxMatchFails: 1,
+      maxEntropyPct: 96.0,
+      requireSupremeCore: true,
       evMode,
       autoBankroll,
       extraBlockedReasons: coreExtraBlocks,
@@ -341,7 +410,6 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         play5m: gate5m,
         earlyGoalPct: round((m.leagueEarlyRate || 0.074) * 100, 1),
       });
-      if (gate10m.passedAll6) allCandidates.push(gate10m);
     }
 
     // 3. Goal-Safety Step-Down (Ex-O2.5 -> O1.5, Ex-O1.5 -> O0.5 Live) & Universal 0-0 HT Pivot
@@ -477,10 +545,16 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
     if (trap) trapRadar.push(trap);
   }
 
-  // Sort Bet Now (Green-Light plays only) by EV descending
+  // Sort Bet Now (Peak Qualifying Plays only): 4/4 Smart Cash first, SUPREME LOCK next, then highest Shin EV
   const betNow = allCandidates
     .filter((c) => c.passedAll6)
-    .sort((a, b) => b.evPct - a.evPct);
+    .sort((a, b) => {
+      const scDiff = (b.isSmartCash4of4 ? 1 : 0) - (a.isSmartCash4of4 ? 1 : 0);
+      if (scDiff !== 0) return scDiff;
+      const supDiff = (b.tier === 'SUPREME LOCK' ? 1 : 0) - (a.tier === 'SUPREME LOCK' ? 1 : 0);
+      if (supDiff !== 0) return supDiff;
+      return b.evPct - a.evPct;
+    });
 
   const sniperWatchlist = allCandidates
     .filter((c) => !c.passedAll6)

@@ -447,3 +447,62 @@ test('System odds band enforcement: overall 1.20–1.28, DC 1X/X2 1.21–1.26, 2
   assert.equal(intel.betNow.some((p) => p.matchId === 'fc_live_ht_2ho05' && p.strategy === 'STEP_DOWN' && p.odd === 1.28), true);
   assert.ok(intel.betNow.every((p) => p.odd >= 1.20 && p.odd <= 1.28), 'Every Bet Now tip must stay within 1.20-1.28');
 });
+
+test('Bet Now strict peak-quality filter: SUPREME DAILY_LOCK, <=1 MF, Entropy <96%, 0 warnings, clean live pressure', () => {
+  // 1. Non-SUPREME (3/5 RECONCILED -> VERIFIED_VALUE) must NOT enter Bet Now
+  const reconciledMatch = buildAnalyzedSystemMatch({
+    id: 'fc_reconciled_only',
+    leagueSlug: 'eng.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T15:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Arsenal',
+    awayTeam: 'Everton',
+    hasRealStandings: true,
+    homeStats: { ppg: 1.50, gfPerGame: 1.4, gaPerGame: 1.1, rank: 7, winPct: 45, form10WinPct: 45, o25Pct: 52, trajectory: 'NEUTRAL' },
+    awayStats: { ppg: 1.30, gfPerGame: 1.2, gaPerGame: 1.2, rank: 10, winPct: 38, form10WinPct: 42, o25Pct: 48, trajectory: 'NEUTRAL' },
+    odds: { home: 1.80, draw: 3.70, away: 4.50, dc1X: 1.21, dcX2: 2.02, hasRealOdds: true, source: 'Football.com Live' },
+  });
+
+  // 2. High Entropy (>= 96%) must NOT enter Bet Now even in 1.21-1.26
+  const highEntropyMatch = buildAnalyzedSystemMatch({
+    id: 'fc_high_entropy',
+    leagueSlug: 'eng.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T15:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Liverpool',
+    awayTeam: 'Crystal Palace',
+    hasRealStandings: true,
+    homeStats: { ppg: 2.1, gfPerGame: 2.0, gaPerGame: 1.0, rank: 3, winPct: 62, form10WinPct: 65, o25Pct: 60, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.2, gfPerGame: 1.1, gaPerGame: 1.4, rank: 13, winPct: 32, form10WinPct: 35, o25Pct: 50, trajectory: 'NEUTRAL' },
+    odds: { home: 2.05, draw: 3.45, away: 3.60, dc1X: 1.26, dcX2: 1.76, hasRealOdds: true, source: 'Football.com Live' },
+  });
+
+  // 3. Live trailing pressure (Shots/SoT dominated while 0-0) must NOT enter Bet Now
+  const liveWeakPressure = buildAnalyzedSystemMatch({
+    id: 'fc_live_weak_shots',
+    leagueSlug: 'ger.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T15:00:00Z',
+    status: 'LIVE',
+    minute: 35,
+    homeScore: 0,
+    awayScore: 0,
+    homeTeam: 'Bayern Munich',
+    awayTeam: 'Mainz',
+    hasRealStandings: true,
+    homeStats: { ppg: 2.3, gfPerGame: 2.4, gaPerGame: 0.9, rank: 1, winPct: 72, form10WinPct: 72, o25Pct: 70, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.0, gfPerGame: 1.0, gaPerGame: 1.7, rank: 15, winPct: 24, form10WinPct: 25, o25Pct: 60, trajectory: 'NEUTRAL' },
+    odds: { home: 1.70, draw: 4.00, away: 5.00, dc1X: 1.22, dcX2: 2.15, hasRealOdds: true, source: 'Football.com Live' },
+    liveBoxscore: { hasLiveStats: true, homeShots: 2, awayShots: 9, homeSot: 0, awaySot: 4, homeRedCards: 0, awayRedCards: 0 },
+  });
+
+  const intel = buildFullMissionIntelligence([reconciledMatch, highEntropyMatch, liveWeakPressure]);
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_reconciled_only'), false, 'Non-SUPREME CORE_21E must not enter Bet Now');
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_high_entropy'), false, 'High entropy >= 96% must not enter Bet Now');
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_live_weak_shots'), false, 'Weak live Shots/SoT pressure must not enter Bet Now');
+});
