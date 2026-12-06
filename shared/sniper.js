@@ -5,6 +5,7 @@
  */
 
 import { computeEvAndKelly, round } from './quant.js';
+import { SYSTEM_ODD_BANDS, getOddBoundsForMarket } from './constants.js';
 
 /**
  * Evaluates a candidate tip against all 6 Hard Zero-Mistake Institutional Gates
@@ -17,7 +18,8 @@ export function evaluateZeroMistakeGate({
   odd,
   modelProb,
   minProbFloor = 0.70,
-  minOddFloor = 1.16,
+  minOddFloor = SYSTEM_ODD_BANDS.OVERALL.min,
+  maxOddCap = SYSTEM_ODD_BANDS.OVERALL.max,
   evMode = 'TIERED',
   autoBankroll = 1000,
   allowCup = false,
@@ -48,7 +50,7 @@ export function evaluateZeroMistakeGate({
     blockedReasons.push('AMG DROP_RED Run-In regression');
   }
 
-  // Gate 3: Real Bookmaker Odds Required + Clean Margin (<= 108.5%) & Odds Floor
+  // Gate 3: Real Bookmaker Odds Required + Clean Margin (<= 108.5%) & Target Odds Window
   if (!match.odds?.hasRealOdds) {
     blockedReasons.push('No real Football.com / sportsbook odds');
   }
@@ -57,6 +59,9 @@ export function evaluateZeroMistakeGate({
   }
   if (odd < minOddFloor) {
     blockedReasons.push(`Odd @${odd.toFixed(2)} below ${minOddFloor.toFixed(2)} floor`);
+  }
+  if (maxOddCap != null && odd > maxOddCap) {
+    blockedReasons.push(`Odd @${odd.toFixed(2)} exceeds ${maxOddCap.toFixed(2)} cap (ignored)`);
   }
 
   // Gate 4: High Model Win-Probability Floor
@@ -82,7 +87,7 @@ export function evaluateZeroMistakeGate({
     !match.steam.isCrashedBottom &&
     !match.contextFlags.includes('AMG_DROP_RED') &&
     modelProb >= minProbFloor &&
-    odd < minOddFloor; // Waiting for Live Sniper price lift >= 1.18!
+    odd < minOddFloor; // Waiting for Live Sniper price lift into target window
 
   const status = passedAll6 ? 'GREEN_LIGHT' : isWatching ? 'WATCHING_30S' : 'AUTO_BLOCKED';
   const stakeDollars = round((autoBankroll * ev.quarterKellyPct) / 100, 2);
@@ -113,6 +118,8 @@ export function evaluateZeroMistakeGate({
     status,
     passedAll6,
     blockedReasons,
+    minOddFloor: round(minOddFloor, 2),
+    maxOddCap: maxOddCap != null ? round(maxOddCap, 2) : null,
     targetSniperOdd: round(Math.max(minOddFloor, ev.fairOdd * (evMode === 'STRICT_5' ? 1.05 : 1.02)), 2),
     amgConsensus: match.amg.consensus,
     amgShieldTier: match.amg.shieldTier,
@@ -215,10 +222,14 @@ export function classifySteamForensics(match) {
 export function evaluateTrapRadar(match) {
   const traps = [];
   let counterTip = null;
+  const bounds = getOddBoundsForMarket(match.coreTip.market);
 
-  if (match.coreTip.pickOdd < 1.16) {
-    traps.push(`Sub-1.16 Pre-Match Trap (@${match.coreTip.pickOdd})`);
-    counterTip = `Wait for Live Sniper ≥ 1.18 (min 20'-30') or pivot to 10-Min Draw / O1.5.`;
+  if (match.coreTip.pickOdd < bounds.min) {
+    traps.push(`Sub-${bounds.min.toFixed(2)} Pre-Match Trap (@${match.coreTip.pickOdd})`);
+    counterTip = `Wait for Live Sniper ${bounds.label} or pivot to 0–0 HT 2H O0.5 @ 1.28.`;
+  } else if (match.coreTip.pickOdd > bounds.max) {
+    traps.push(`Over-Cap ${match.coreTip.market} Odd (@${match.coreTip.pickOdd} > ${bounds.max.toFixed(2)} ignored)`);
+    counterTip = `Ignored higher-priced ${match.coreTip.market} (> ${bounds.max.toFixed(2)}); focus ${bounds.label} or 2H O0.5 @ 1.28.`;
   }
   if (match.shin.overroundPct > 108.0) {
     traps.push(`High Bookmaker Juice (${match.shin.overroundPct}%)`);
@@ -274,7 +285,8 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
   const trapRadar = [];
 
   for (const m of matches) {
-    // 1. Core 1X / X2 / Denmark Over 1.5 Candidate (requires verified standings or 87-club scouting + AMG alignment)
+    // 1. Core 1X / X2 / Denmark Over 1.5 Candidate (short DC strictly 1.21–1.26; overall 1.20–1.28; ignore higher-priced X2)
+    const coreBounds = getOddBoundsForMarket(m.coreTip.market);
     const coreExtraBlocks = [];
     if (!m.hasRealStandings && !m.scouting?.backedProfile) {
       coreExtraBlocks.push('Missing live league standings data');
@@ -289,14 +301,15 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
       odd: m.coreTip.pickOdd,
       modelProb: m.coreTip.modelProb,
       minProbFloor: m.coreTip.market === 'Over 1.5 Goals' ? 0.75 : 0.70,
-      minOddFloor: 1.16,
+      minOddFloor: coreBounds.min,
+      maxOddCap: coreBounds.max,
       evMode,
       autoBankroll,
       extraBlockedReasons: coreExtraBlocks,
     });
     allCandidates.push(coreGate);
 
-    // 2. 5-Min & 10-Min Slow-Start Interval Terminal (Slow-start leagues, non-cup, o1 >= 1.40)
+    // 2. 5-Min & 10-Min Slow-Start Interval Terminal (Slow-start leagues, non-cup, o1 >= 1.40, system odds 1.20–1.28)
     if (m.slowStartEligible && !m.isCup && m.odds.home >= 1.40) {
       const gate10m = evaluateZeroMistakeGate({
         match: m,
@@ -305,7 +318,8 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         odd: m.odds.draw10m,
         modelProb: m.slowStart.p10mDraw,
         minProbFloor: 0.80,
-        minOddFloor: 1.10,
+        minOddFloor: SYSTEM_ODD_BANDS.OVERALL.min,
+        maxOddCap: SYSTEM_ODD_BANDS.OVERALL.max,
         evMode,
         autoBankroll,
       });
@@ -316,7 +330,8 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         odd: m.odds.under05_5m,
         modelProb: m.slowStart.p5mUnder05,
         minProbFloor: 0.85,
-        minOddFloor: 1.10,
+        minOddFloor: SYSTEM_ODD_BANDS.OVERALL.min,
+        maxOddCap: SYSTEM_ODD_BANDS.OVERALL.max,
         evMode,
         autoBankroll,
       });
@@ -353,9 +368,9 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         floor = 0.78;
         badge = `${m.scouting.stepDownT1.record} → O1.5`;
       } else if (hasT2) {
-        stepMarket = 'Live Over 0.5 (20\'-30\' 0-0 ≥ 1.18)';
+        stepMarket = 'Live Over 0.5 (20\'-30\' 0-0 ≥ 1.20)';
         const isLiveWindow = m.status === 'LIVE' && m.minute >= 20 && m.homeScore === 0 && m.awayScore === 0;
-        stepOdd = isLiveWindow ? Math.max(1.18, m.odds.over05) : m.odds.over05;
+        stepOdd = m.odds.over05;
         stepProb = m.dixonColes.pO05;
         floor = 0.85;
         badge = `${m.scouting.stepDownT2.record} → Live O0.5`;
@@ -377,6 +392,7 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         }
       }
 
+      const stepBounds = getOddBoundsForMarket(stepMarket);
       const stepGate = evaluateZeroMistakeGate({
         match: m,
         strategy: 'STEP_DOWN',
@@ -384,7 +400,8 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         odd: stepOdd,
         modelProb: stepProb,
         minProbFloor: floor,
-        minOddFloor: 1.16,
+        minOddFloor: stepBounds.min,
+        maxOddCap: stepBounds.max,
         evMode,
         autoBankroll,
         extraBlockedReasons: liveExtraBlocks,
@@ -430,7 +447,8 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
         odd: isHtZeroZero ? m.odds.secondHalfO05 : m.odds.secondHalfGt1H,
         modelProb: isHtZeroZero ? m.halfSplit.p2hOver05 : m.halfSplit.p2hGt1h,
         minProbFloor: isHtZeroZero ? 0.78 : 0.52,
-        minOddFloor: isHtZeroZero ? 1.25 : 1.91,
+        minOddFloor: SYSTEM_ODD_BANDS.OVERALL.min,
+        maxOddCap: SYSTEM_ODD_BANDS.OVERALL.max,
         evMode: isHtZeroZero ? evMode : 'STRICT_5', // Require >= +5% EV on 2H>1H props
         autoBankroll,
         extraBlockedReasons: secondHalfExtraBlocks,
@@ -472,12 +490,17 @@ export function buildFullMissionIntelligence(matches = [], options = {}) {
       return b.evPct - a.evPct;
     });
 
-  // #1 Highest-EV Match 5x5 Dixon-Coles Scoreline Heatmap Spotlight
+  // #1 Highest-EV Match 5x5 Dixon-Coles Scoreline Heatmap Spotlight (prefer clean matches inside active odds band)
   const spotlightMatch =
     [...matches].sort((a, b) => {
       const aClean = a.audit21.teamFailCount === 0 ? 1 : 0;
       const bClean = b.audit21.teamFailCount === 0 ? 1 : 0;
       if (bClean !== aClean) return bClean - aClean;
+      const aBounds = getOddBoundsForMarket(a.coreTip.market);
+      const bBounds = getOddBoundsForMarket(b.coreTip.market);
+      const aInBand = a.coreTip.pickOdd >= aBounds.min && a.coreTip.pickOdd <= aBounds.max ? 1 : 0;
+      const bInBand = b.coreTip.pickOdd >= bBounds.min && b.coreTip.pickOdd <= bBounds.max ? 1 : 0;
+      if (bInBand !== aInBand) return bInBand - aInBand;
       return b.coreTip.evPct - a.coreTip.evPct;
     })[0] || null;
 

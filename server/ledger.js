@@ -11,6 +11,7 @@ import {
   isExcludedCompetition,
   canonicalFixtureKey,
   getTodayIsoUtc,
+  isOddWithinSystemBand,
 } from '../shared/constants.js';
 import {
   computeAutoBankroll,
@@ -139,6 +140,7 @@ export async function syncLedgerWithSnapshot(matches = [], betNowPlays = []) {
   for (const play of betNowPlays) {
     if (String(play.matchId || '').startsWith('sys_')) continue;
     if (/no real odds|calibrated|suspended/i.test(String(play.oddsSource || ''))) continue;
+    if (!isOddWithinSystemBand(play.odd, play.market)) continue;
     if (
       isExcludedCompetition({
         leagueName: play.leagueName,

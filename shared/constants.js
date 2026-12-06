@@ -14,6 +14,35 @@ export const AUTO_REFRESH_MS = 30000;
 export const HEARTBEAT_MS = 15000;
 
 /**
+ * Canonical System Tip Odds Bands:
+ *  - Overall System Tips: 1.20 – 1.28
+ *  - Short-Priced Double Chance (1X / X2): 1.21 – 1.26 (ignores higher-priced X2 1.40–1.53+)
+ *  - 2H Over 0.5 Goal (0–0 HT Pivot): 1.20 – 1.28 (@ 1.28 target/cap)
+ */
+export const SYSTEM_ODD_BANDS = {
+  OVERALL: { min: 1.20, max: 1.28, label: '1.20–1.28' },
+  DOUBLE_CHANCE: { min: 1.21, max: 1.26, label: '1.21–1.26' },
+  SECOND_HALF_O05: { min: 1.20, max: 1.28, target: 1.28, label: '1.20–1.28 (@ 1.28)' },
+};
+
+export function getOddBoundsForMarket(market = '') {
+  const m = String(market || '').toLowerCase().trim();
+  if (m === '1x' || m === 'x2' || m === '2x') {
+    return SYSTEM_ODD_BANDS.DOUBLE_CHANCE;
+  }
+  if (m.includes('2h over 0.5') || m.includes('2h o0.5')) {
+    return SYSTEM_ODD_BANDS.SECOND_HALF_O05;
+  }
+  return SYSTEM_ODD_BANDS.OVERALL;
+}
+
+export function isOddWithinSystemBand(odd, market = '') {
+  const n = Number(odd || 0);
+  const { min, max } = getOddBoundsForMarket(market);
+  return n >= min && n <= max;
+}
+
+/**
  * 17 Active System Leagues (Superset of all 10 AMG Core Leagues + 7 APEX Elite/System Leagues).
  * Strict Market Routing:
  *  - Denmark 1st Division (den.2): Exclusively Over 1.5 Goals (or dominant 1X/X2 in AMG)

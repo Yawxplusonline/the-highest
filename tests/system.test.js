@@ -10,6 +10,8 @@ import {
   getSecondHalfAnchor,
   teamsSimilar,
   canonicalFixtureKey,
+  getOddBoundsForMarket,
+  isOddWithinSystemBand,
 } from '../shared/constants.js';
 import { TEAM_PROFILES } from '../shared/teamProfiles.js';
 import {
@@ -119,11 +121,11 @@ test('Strict market routing (Denmark O1.5 exclusive vs 1X/X2) & 6-Gate Zero-Mist
     kickoffIso: '2026-12-03T18:00:00Z',
     homeTeam: 'AC Horsens',
     awayTeam: 'Hvidovre IF',
-    homeStats: { ppg: 2.0, gfPerGame: 2.0, gaPerGame: 1.2, rank: 2, winPct: 62, form10WinPct: 66, o25Pct: 70, trajectory: 'GAIN_BLUE' },
-    awayStats: { ppg: 1.5, gfPerGame: 1.6, gaPerGame: 1.4, rank: 6, winPct: 45, form10WinPct: 48, o25Pct: 65, trajectory: 'NEUTRAL' },
+    homeStats: { ppg: 2.2, gfPerGame: 2.3, gaPerGame: 1.1, rank: 2, winPct: 65, form10WinPct: 68, o25Pct: 74, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.6, gfPerGame: 1.8, gaPerGame: 1.5, rank: 6, winPct: 48, form10WinPct: 50, o25Pct: 70, trajectory: 'NEUTRAL' },
     hasRealStandings: true,
-    odds: { home: 1.90, draw: 3.55, away: 3.80, over15: 1.35, openO15: 1.41, hasRealOdds: true, source: 'Football.com Live' },
-    steam: { dropO15Pct: 4.3, velocity20mPct: 4.3, lockJumpDetected: true, steamPct: 4.3 },
+    odds: { home: 1.90, draw: 3.60, away: 3.85, overUnderLine: 3.5, overOdds: 1.85, over15: 1.27, openO15: 1.33, hasRealOdds: true, source: 'Football.com Live' },
+    steam: { dropO15Pct: 4.5, velocity20mPct: 4.5, lockJumpDetected: true, steamPct: 4.5 },
   });
   assert.ok(denmarkMatch);
   assert.equal(denmarkMatch.coreTip.market, 'Over 1.5 Goals');
@@ -136,13 +138,14 @@ test('Strict market routing (Denmark O1.5 exclusive vs 1X/X2) & 6-Gate Zero-Mist
     odd: denmarkMatch.coreTip.pickOdd,
     modelProb: denmarkMatch.coreTip.modelProb,
     minProbFloor: 0.75,
-    minOddFloor: 1.16,
+    minOddFloor: 1.20,
+    maxOddCap: 1.28,
     evMode: 'TIERED',
     autoBankroll: 1000,
   });
   assert.equal(gate.passedAll6, true);
 
-  // Confirm Strict +5% EV rejects a +4.27% edge
+  // Confirm Strict +5% EV rejects a +2%–4% edge
   const strictGate = evaluateZeroMistakeGate({
     match: denmarkMatch,
     strategy: 'CORE_21E',
@@ -150,7 +153,8 @@ test('Strict market routing (Denmark O1.5 exclusive vs 1X/X2) & 6-Gate Zero-Mist
     odd: denmarkMatch.coreTip.pickOdd,
     modelProb: denmarkMatch.coreTip.modelProb,
     minProbFloor: 0.75,
-    minOddFloor: 1.16,
+    minOddFloor: 1.20,
+    maxOddCap: 1.28,
     evMode: 'STRICT_5',
     autoBankroll: 1000,
   });
@@ -359,4 +363,87 @@ test('Live time-decay Dixon-Coles, Red-Card Shield, Referee DB, Global Coords, H
   });
   const fakeIntel = buildFullMissionIntelligence([fakeOddsMatch]);
   assert.equal(fakeIntel.betNow.length, 0, 'Matches without real bookmaker odds must NEVER enter Bet Now');
+});
+
+test('System odds band enforcement: overall 1.20–1.28, DC 1X/X2 1.21–1.26, 2H O0.5 @ 1.28, high X2 ignored', () => {
+  assert.deepEqual(getOddBoundsForMarket('1X'), { min: 1.21, max: 1.26, label: '1.21–1.26' });
+  assert.deepEqual(getOddBoundsForMarket('X2'), { min: 1.21, max: 1.26, label: '1.21–1.26' });
+  assert.equal(isOddWithinSystemBand(1.21, '1X'), true);
+  assert.equal(isOddWithinSystemBand(1.26, 'X2'), true);
+  assert.equal(isOddWithinSystemBand(1.20, '1X'), false);
+  assert.equal(isOddWithinSystemBand(1.47, 'X2'), false);
+  assert.equal(isOddWithinSystemBand(1.28, '0–0 HT Pivot → 2H Over 0.5'), true);
+  assert.equal(isOddWithinSystemBand(1.29, '0–0 HT Pivot → 2H Over 0.5'), false);
+
+  // 1. Short-priced 1X @ 1.23 qualifies; higher-priced CORE_21E X2 @ 1.47 is ignored
+  const short1XMatch = buildAnalyzedSystemMatch({
+    id: 'fc_short_1x',
+    leagueSlug: 'eng.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T15:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Arsenal',
+    awayTeam: 'Crystal Palace',
+    hasRealStandings: true,
+    homeStats: { ppg: 2.2, gfPerGame: 2.1, gaPerGame: 0.8, rank: 2, winPct: 68, form10WinPct: 70, o25Pct: 60, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.1, gfPerGame: 1.0, gaPerGame: 1.5, rank: 14, winPct: 28, form10WinPct: 30, o25Pct: 48, trajectory: 'NEUTRAL' },
+    odds: { home: 1.72, draw: 3.90, away: 5.00, dc1X: 1.23, dcX2: 2.08, hasRealOdds: true, source: 'Football.com Live' },
+  });
+  const shortX2Match = buildAnalyzedSystemMatch({
+    id: 'fc_short_x2',
+    leagueSlug: 'ger.1',
+    leagueName: 'Verified 1X & X2 Targets',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T16:30:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Mainz',
+    awayTeam: 'Bayern Munich',
+    hasRealStandings: true,
+    homeStats: { ppg: 1.0, gfPerGame: 1.1, gaPerGame: 1.7, rank: 15, winPct: 25, form10WinPct: 25, o25Pct: 65, trajectory: 'NEUTRAL' },
+    awayStats: { ppg: 2.3, gfPerGame: 2.5, gaPerGame: 0.9, rank: 1, winPct: 75, form10WinPct: 75, o25Pct: 75, trajectory: 'GAIN_BLUE' },
+    odds: { home: 5.20, draw: 4.10, away: 1.65, dc1X: 2.15, dcX2: 1.24, hasRealOdds: true, source: 'Football.com Live' },
+  });
+  const highX2Match = buildAnalyzedSystemMatch({
+    id: 'fc_high_x2_ignored',
+    leagueSlug: 'afc.cup',
+    leagueName: 'AFC Champions League Two',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T12:00:00Z',
+    status: 'SCHEDULED',
+    homeTeam: 'Kitchee SC',
+    awayTeam: 'Kuching City',
+    hasRealStandings: true,
+    homeStats: { ppg: 1.3, gfPerGame: 1.2, gaPerGame: 1.3, rank: 6, winPct: 35, form10WinPct: 35, o25Pct: 50, trajectory: 'NEUTRAL' },
+    awayStats: { ppg: 1.85, gfPerGame: 1.7, gaPerGame: 1.0, rank: 2, winPct: 55, form10WinPct: 55, o25Pct: 55, trajectory: 'GAIN_BLUE' },
+    odds: { home: 2.65, draw: 3.15, away: 2.60, dc1X: 1.44, dcX2: 1.47, hasRealOdds: true, source: 'Football.com Live' },
+  });
+
+  // 2. Live 0-0 HT Pivot -> 2H Over 0.5 @ 1.28 passes
+  const liveHt2hO05Match = buildAnalyzedSystemMatch({
+    id: 'fc_live_ht_2ho05',
+    leagueSlug: 'afc.cup',
+    leagueName: 'AFC Champions League Two',
+    dateIso: '2026-12-06',
+    kickoffIso: '2026-12-06T10:00:00Z',
+    status: 'LIVE',
+    minute: 45,
+    homeScore: 0,
+    awayScore: 0,
+    homeTeam: 'Shanghai Shenhua',
+    awayTeam: 'PKR Svay Rieng',
+    hasRealStandings: true,
+    homeStats: { ppg: 2.1, gfPerGame: 2.2, gaPerGame: 1.0, rank: 2, winPct: 65, form10WinPct: 65, o25Pct: 68, trajectory: 'GAIN_BLUE' },
+    awayStats: { ppg: 1.1, gfPerGame: 1.1, gaPerGame: 1.8, rank: 8, winPct: 30, form10WinPct: 30, o25Pct: 64, trajectory: 'NEUTRAL' },
+    odds: { home: 1.50, draw: 4.15, away: 6.50, dc1X: 1.11, dcX2: 2.65, overUnderLine: 3.0, overOdds: 1.85, secondHalfO05: 1.28, hasRealOdds: true, source: 'Football.com Live' },
+    liveBoxscore: { hasLiveStats: true, homeShots: 9, awayShots: 3, homeSot: 4, awaySot: 1, homeRedCards: 0, awayRedCards: 0 },
+  });
+
+  const intel = buildFullMissionIntelligence([short1XMatch, shortX2Match, highX2Match, liveHt2hO05Match]);
+
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_short_1x' && p.market === '1X' && p.odd === 1.23), true);
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_short_x2' && p.market === 'X2' && p.odd === 1.24), true);
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_high_x2_ignored'), false, 'High-priced X2 (1.40-1.53) must never enter Bet Now');
+  assert.equal(intel.betNow.some((p) => p.matchId === 'fc_live_ht_2ho05' && p.strategy === 'STEP_DOWN' && p.odd === 1.28), true);
+  assert.ok(intel.betNow.every((p) => p.odd >= 1.20 && p.odd <= 1.28), 'Every Bet Now tip must stay within 1.20-1.28');
 });

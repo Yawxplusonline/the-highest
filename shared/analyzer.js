@@ -17,6 +17,8 @@ import {
   getStepDownTier2,
   getEliteStreakInfo,
   canonicalFixtureKey,
+  SYSTEM_ODD_BANDS,
+  getOddBoundsForMarket,
 } from './constants.js';
 import { findTeamProfile } from './teamProfiles.js';
 import {
@@ -228,10 +230,13 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     const evX2 = (activeProbs.pX2 * odds.dcX2 - 1) * 100;
     const homeIsClearFavorite = odds.home < 1.95 && odds.home < odds.away;
     const awayHasDominantStandings = Boolean(raw.hasRealStandings) && Number(raw.awayStats?.ppg || 0) >= Number(raw.homeStats?.ppg || 0) + 0.45;
-    // Never blindly pick underdog X2 against a sub-1.95 home favorite unless backed by dominant real standings!
+    const dcBounds = SYSTEM_ODD_BANDS.DOUBLE_CHANCE;
+    const dc1XInBand = odds.dc1X >= dcBounds.min && odds.dc1X <= dcBounds.max;
+    const dcX2InBand = odds.dcX2 >= dcBounds.min && odds.dcX2 <= dcBounds.max;
+    // Short-priced Double Chance (1.21–1.26) priority; NEVER chase higher-priced X2 (e.g. 1.40–1.53)
     const preferAway =
-      ((activeProbs.pX2 > activeProbs.p1X + 0.04) ||
-       (activeProbs.pX2 >= 0.70 && evX2 > ev1X + 2.0 && odds.dcX2 >= 1.16)) &&
+      ((activeProbs.pX2 > activeProbs.p1X + 0.04 && (dcX2InBand || odds.away < odds.home)) ||
+       (dcX2InBand && !dc1XInBand && activeProbs.pX2 >= 0.70 && evX2 > ev1X + 2.0)) &&
       (!homeIsClearFavorite || awayHasDominantStandings);
 
     if (preferAway) {
@@ -329,9 +334,15 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
   });
 
   // 10. Specialized Club Flags & Context Warnings
+  const coreBounds = getOddBoundsForMarket(coreMarket);
+  const isBelowOddFloor = pickOdd < coreBounds.min;
+  const isAboveOddCap = pickOdd > coreBounds.max;
+  const isOutOfOddBand = isBelowOddFloor || isAboveOddCap;
+
   const contextFlags = [];
   if (isCup) contextFlags.push('CUP_VARIANCE');
-  if (pickOdd < 1.16) contextFlags.push('SUB_116_TRAP');
+  if (isBelowOddFloor) contextFlags.push('SUB_ODD_FLOOR');
+  if (isAboveOddCap) contextFlags.push(coreMarket === 'X2' && pickOdd >= 1.40 ? 'HIGH_ODD_X2_IGNORED' : 'OVER_ODD_CAP');
   if (isCrashedBottom) contextFlags.push('CRASHED_BOTTOM');
   if (isRlmDrift) contextFlags.push('RLM_DRIFT');
   if (amg.homeTrajectory === 'DROP_RED' && backedSide === 'HOME') contextFlags.push('AMG_DROP_RED');
@@ -353,11 +364,9 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
   }
 
   const isTrapContext =
-    pickOdd < 1.16 ||
     shin.overroundPct > 110 ||
     isRlmDrift ||
-    isCrashedBottom ||
-    (backedProfile?.flags?.includes('shortOddsTrap') && pickOdd < 1.18);
+    isCrashedBottom;
 
   if (isTrapContext) contextFlags.push('TRAP');
 
@@ -432,13 +441,17 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
     ),
     makeEngine(
       'E9', 'Variance & Trap Shield', 'MATCH',
-      pickOdd < 1.16 || isTrapContext || quantEv.evPct < 0 ? 'FAIL' : 'PASS',
-      pickOdd < 1.16 ? `Sub-1.16 trap odd (@${pickOdd})` : (isTrapContext ? 'Trap flag active' : `Clean price floor @${pickOdd}`)
+      isOutOfOddBand || isTrapContext || quantEv.evPct < 0 ? 'FAIL' : 'PASS',
+      isBelowOddFloor
+        ? `Odd @${pickOdd} below ${coreBounds.min.toFixed(2)} floor`
+        : isAboveOddCap
+          ? `Odd @${pickOdd} exceeds ${coreBounds.max.toFixed(2)} cap — ignored`
+          : (isTrapContext ? 'Trap flag active' : `Inside ${coreBounds.label} target window (@${pickOdd})`)
     ),
     makeEngine(
       'E10', 'Quarter-Kelly Cap', 'MATCH',
-      quantEv.quarterKellyPct > 0 && pickOdd >= 1.16 ? 'PASS' : 'FAIL',
-      quantEv.quarterKellyPct > 0 ? `${quantEv.quarterKellyPct}% Kelly (${stakeUnits}u)` : '0.00% rating (below EV/odd gate)'
+      quantEv.quarterKellyPct > 0 && !isOutOfOddBand ? 'PASS' : 'FAIL',
+      quantEv.quarterKellyPct > 0 && !isOutOfOddBand ? `${quantEv.quarterKellyPct}% Kelly (${stakeUnits}u)` : '0.00% rating (outside EV/odd band)'
     ),
     makeEngine(
       'E11', 'Set-Piece xG / xGA', 'TEAM',
@@ -506,7 +519,7 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
   // Tier Classification (Unified APEX + AMG Supreme Lock)
   let tier = 'MARKET ALERT';
   if (
-    pickOdd >= 1.16 &&
+    !isOutOfOddBand &&
     shin.overroundPct <= 108.5 &&
     quantEv.evPct >= 2.0 &&
     failCount <= 1 &&
@@ -515,7 +528,7 @@ export function buildAnalyzedSystemMatch(raw, options = {}) {
   ) {
     tier = amg.shieldTier === 'DAILY_LOCK' && teamFails.length === 0 ? 'SUPREME LOCK' : 'TOP PICK';
   } else if (
-    pickOdd >= 1.16 &&
+    !isOutOfOddBand &&
     shin.overroundPct <= 109.5 &&
     quantEv.evPct >= 0 &&
     failCount <= 2 &&

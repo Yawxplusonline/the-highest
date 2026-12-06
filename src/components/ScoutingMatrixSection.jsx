@@ -32,7 +32,7 @@ export default function ScoutingMatrixSection() {
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Zero-input tactical atlas integrated directly into Engines E4, E11, E12, E13 &amp; E18. Never back pre-match &lt;1.16.
+            Zero-input tactical atlas integrated directly into Engines E4, E11, E12, E13 &amp; E18. System window: 1.20–1.28 (DC 1X/X2 1.21–1.26 · 2H O0.5 @ 1.28).
           </p>
         </div>
 

@@ -48,7 +48,7 @@ export default function BetNowSection({
             </span>
           </div>
           <p className="mt-1.5 text-sm text-slate-300">
-            100% Autonomous · Zero Manual Inputs · 0 Team Fails · Zero Cup/RLM/Juice Traps · Only verified Tiered +EV (≥+2% / ≥+5% Full Q-Kelly) picks auto-qualify here every 30s.
+            100% Autonomous · System Odds 1.20–1.28 · Double Chance 1X/X2 1.21–1.26 · 2H Over 0.5 @ 1.28 · Higher-priced X2 (1.40–1.53) ignored · Only verified +EV picks qualify every 30s.
           </p>
         </div>
 

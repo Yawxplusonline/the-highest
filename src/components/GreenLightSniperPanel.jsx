@@ -170,8 +170,14 @@ export default function GreenLightSniperPanel({
 
               <div className="flex items-center gap-3 font-mono">
                 <div className="text-right">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400">Sniper Target</div>
-                  <div className="text-sm font-extrabold text-amber-300">≥ {item.targetSniperOdd.toFixed(2)}</div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    {item.maxOddCap != null && item.odd > item.maxOddCap ? 'Cap Status' : 'Sniper Window'}
+                  </div>
+                  <div className={`text-sm font-extrabold ${item.maxOddCap != null && item.odd > item.maxOddCap ? 'text-rose-300' : 'text-amber-300'}`}>
+                    {item.maxOddCap != null && item.odd > item.maxOddCap
+                      ? `IGNORED (>${item.maxOddCap.toFixed(2)})`
+                      : `${item.targetSniperOdd.toFixed(2)}–${(item.maxOddCap ?? 1.28).toFixed(2)}`}
+                  </div>
                 </div>
                 <button
                   type="button"

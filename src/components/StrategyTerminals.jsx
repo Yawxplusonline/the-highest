@@ -76,7 +76,7 @@ export default function StrategyTerminals({
             </h2>
           </div>
           <span className="font-mono text-xs text-slate-400">
-            Tier 1 Ex-O2.5 → O1.5 · Tier 2 Ex-O1.5 → Live 20&apos;-30&apos; O0.5 · Universal λH+λA ≥ 2.60
+            Tier 1 Ex-O2.5 → O1.5 · Tier 2 Ex-O1.5 → Live 20&apos;-30&apos; O0.5 (≥1.20) · Universal 0–0 HT → 2H O0.5 (@ 1.20–1.28)
           </span>
         </div>
 

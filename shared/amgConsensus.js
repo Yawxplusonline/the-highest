@@ -12,6 +12,7 @@
  */
 
 import { clamp, round } from './quant.js';
+import { getOddBoundsForMarket } from './constants.js';
 
 export function computeAmg5EngineConsensus({
   league,
@@ -139,11 +140,12 @@ export function computeAmg5EngineConsensus({
   if (evPct < 0) {
     shieldReasons.push(`Negative Expected Value (${evPct.toFixed(1)}% < 0%)`);
   }
-  if ((market === '1X' || market === 'X2') && bookieOdd > 1.72) {
-    shieldReasons.push(`Longshot Trap Odd (${bookieOdd.toFixed(2)} > 1.72 cap on DC)`);
+  const oddBounds = getOddBoundsForMarket(market);
+  if (bookieOdd < oddBounds.min) {
+    shieldReasons.push(`${market} odd (${bookieOdd.toFixed(2)}) below ${oddBounds.min.toFixed(2)} floor`);
   }
-  if (market === 'Over 1.5 Goals' && bookieOdd > 1.55) {
-    shieldReasons.push(`Over 1.5 odd (${bookieOdd.toFixed(2)}) exceeds 1.55 safety cap`);
+  if (bookieOdd > oddBounds.max) {
+    shieldReasons.push(`${market} odd (${bookieOdd.toFixed(2)}) exceeds ${oddBounds.max.toFixed(2)} cap (ignored)`);
   }
   if (pickSide !== 'GOALS' && votesForPick <= 2 && votesAgainstPick >= 2) {
     shieldReasons.push(`Split Engine Coin-Flip (${votesForPick}/5 vs ${votesAgainstPick}/5)`);
@@ -159,7 +161,7 @@ export function computeAmg5EngineConsensus({
   const qKellyPct = fullKelly > 0 ? clamp(0.25 * fullKelly * 100, 1.0, 5.0) : 0;
 
   if (shieldReasons.length === 0) {
-    if (consensus === 'UNANIMOUS' && evPct >= 2.0 && confidencePct >= 74 && bookieOdd <= 1.68) {
+    if (consensus === 'UNANIMOUS' && evPct >= 2.0 && confidencePct >= 74 && bookieOdd >= oddBounds.min && bookieOdd <= oddBounds.max) {
       shieldTier = 'DAILY_LOCK';
       autoStakeUnits = round(clamp(2.0 + (qKellyPct / 5.0) * 1.0, 2.0, 3.0), 2);
     } else {
